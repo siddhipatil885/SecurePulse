@@ -22,9 +22,9 @@ not delivered.
 | Marshal onboarding | Government-ID details/photos, portrait, personal and emergency contacts, consent, encrypted storage, manual administrator approval, duty gating and withdrawal. Passport, driving licence and voter ID are supported; Aadhaar is excluded from this manual flow. |
 | Command dashboard | Property-scoped incident queue, filters, incident and marshal evidence, timeline, status actions, supervisor review, assignment/cancellation, team chat, and authenticated realtime updates with polling fallback. |
 | Responder position | Active-job foreground/background location capture and up to 24 hours of assignment-scoped history. Owner mobile shows the recent route and current location; the dashboard shows latest position, age, distance and ETA. Physical-device cadence and background behavior remain to be verified; capture requests updates at 15 seconds/20 metres. |
-| Incident downloads | On-demand JSON reports with the full timeline, notes, evidence metadata, assignments and notification history. Automatic closure reports, media bundles, GPS history and printable/shareable exports remain. |
+| Incident downloads | Automatic closure snapshots with timeline, notes, assignments, notification status, evidence metadata and available GPS points. The dashboard downloads JSON, printable HTML and a ZIP with available evidence. |
 | Notification infrastructure | Owner and marshal Expo registration, outbox delivery, receipts and notification taps; SMS, voice, WhatsApp and agency-webhook adapters. Live operation requires configured credentials and device acceptance. |
-| Deployment foundations | Canonical Compose stack, migrations through `0023`, health checks, host handoff/recovery scripts, provider-setting passthrough, and a dedicated persistent volume for encrypted identity documents. |
+| Deployment foundations | Canonical Compose stack, migrations through `0024`, health checks, host handoff/recovery scripts, provider-setting passthrough, and a dedicated persistent volume for encrypted identity documents. |
 
 The current marshal workflow is:
 
@@ -45,7 +45,7 @@ the investigation before the incident is resolved.
 | Dependable marshal alerts and tracking | Push and background task code is present. Configure EAS project/APNs/FCM credentials and verify alerts and location on physical Android/iOS builds, including background/terminated states. The current tracking request interval is 15 seconds; the PRD target is 5 seconds. |
 | Intelligent dispatch | Add skill matching, geographic coverage, incident-priority policy and traffic-aware travel estimates. Distance ranking needs incident coordinates; automatic camera-incident dispatch needs a reliable destination source and acceptance policy. |
 | Response workflow acceptance | Team invites, backup requests, task labels, shared chat, field photo/video capture and upload, investigation, supervisor review and final closure are implemented locally. Add focused automated coverage and complete owner-to-marshal-to-supervisor drills on real devices. |
-| Complete incident reports | Automatic report generation/storage at closure, printable/shareable exports, GPS history and a media package. Current on-demand JSON reports contain evidence references rather than embedded media and omit GPS history. |
+| Report operations | Apply migration `0024` and verify closure and export on the deployment. Closure snapshots retain the GPS points they captured until incident deletion. ZIPs read media at download time and list missing files or files omitted by export limits in a manifest. |
 | Sensors and SOS | Dedicated intrusion-sensor registration/adapters, sensor-camera event fusion, and a panic SOS workflow. A manual report form is already available. |
 | Additional analytics | Weapon, tailgating, object-removal, camera-tamper and validated vehicle detection; explicit recommended actions and priority policies. |
 | Operational tools | Administrator onboarding-review UI, contact verification where required, identity-key rotation, retention/deletion processes, SLA indicators, response-time analytics and QRT utilization. Review currently uses a trusted local CLI. |
@@ -66,6 +66,7 @@ making it an MVP release requirement.
   streaming/evidence playback and false-alarm evaluation.
 - Run an owner → incident → marshal → resolution drill on Android and iPhone,
   including permissions, maps handoff, stale locations, network loss and recovery.
+  See the [physical-device acceptance runbook](docs/runbooks/physical-device-acceptance.md).
 - Configure HTTPS, Expo/platform push credentials and any selected external
   providers; verify real delivery and receipts. Agency webhooks need an approved
   receiving integration and do not directly connect to public emergency services.

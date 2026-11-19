@@ -1,4 +1,5 @@
 """Dashboard auth, onboarding, tenant isolation, incident actions and evidence."""
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -239,9 +240,13 @@ async def test_frigate_evidence_uses_the_incident_event_not_latest_camera(site, 
         def __init__(self, **kwargs): pass
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass
-        async def get(self, url):
+        @asynccontextmanager
+        async def stream(self, method, url):
             calls.append(url)
-            return SimpleNamespace(status_code=200, content=b"\xff\xd8snapshot", raise_for_status=lambda: None)
+            assert method == "GET"
+            async def chunks(**kwargs):
+                yield b"\xff\xd8snapshot"
+            yield SimpleNamespace(status_code=200, aiter_bytes=chunks, raise_for_status=lambda: None)
     monkeypatch.setattr("app.api.evidence.httpx.AsyncClient", FrigateClient)
     grant = await client.post(ROOT + "/properties/1/evidence/1/access")
     assert grant.status_code == 200, grant.text

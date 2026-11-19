@@ -80,7 +80,7 @@ export const dashboardBase = `${apiBaseUrl}/dashboard`;
 let sessionVersion = 0;
 export function resetSessionRequests() { sessionVersion += 1; }
 
-export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function dashboardResponse(path: string, options: RequestInit): Promise<Response> {
   const version = sessionVersion;
   const response = await fetch(`${dashboardBase}${path}`, {
     ...options, credentials: 'include',
@@ -96,7 +96,16 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
     }
     throw new ApiError(message, response.status);
   }
+  return response;
+}
+
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await dashboardResponse(path, options);
   return response.status === 204 ? undefined as T : response.json() as Promise<T>;
+}
+
+export async function download(path: string, options: RequestInit = {}): Promise<Blob> {
+  return (await dashboardResponse(path, options)).blob();
 }
 
 function mapCamera(camera: ApiCamera): Camera {

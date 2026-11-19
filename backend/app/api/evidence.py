@@ -111,28 +111,37 @@ async def content(
     return await serve_evidence(evidence, incident, principal, session)
 
 
-async def serve_evidence(evidence, incident, principal, session):
-    """Serve an already authorized evidence record; callers validate their grant."""
+async def frigate_snapshot_bytes(incident):
     settings = get_settings()
-    if frigate_snapshot(evidence, incident):
-        # Use this incident's immutable Frigate event ID, never the camera's
-        # latest image or an arbitrary URL stored in event metadata.
-        try:
-            async with httpx.AsyncClient(timeout=10, verify=settings.frigate_verify_ssl) as client:
-                if settings.frigate_username and settings.frigate_password:
-                    login = await client.post(f"{settings.frigate_url.rstrip('/')}/api/login",
-                        json={"user": settings.frigate_username, "password": settings.frigate_password})
-                    login.raise_for_status()
-                result = await client.get(f"{settings.frigate_url.rstrip('/')}/api/events/{quote(incident.frigate_event_id, safe='')}/snapshot.jpg")
+    # Resolve only this incident's immutable event ID.
+    data = bytearray()
+    try:
+        async with httpx.AsyncClient(timeout=10, verify=settings.frigate_verify_ssl) as client:
+            if settings.frigate_username and settings.frigate_password:
+                login = await client.post(f"{settings.frigate_url.rstrip('/')}/api/login",
+                    json={"user": settings.frigate_username, "password": settings.frigate_password})
+                login.raise_for_status()
+            async with client.stream("GET", f"{settings.frigate_url.rstrip('/')}/api/events/{quote(incident.frigate_event_id, safe='')}/snapshot.jpg") as result:
                 if result.status_code == 404:
                     raise ApplicationError("MEDIA_NOT_FOUND", "This snapshot is no longer available in Frigate.", 404)
                 result.raise_for_status()
-                if not result.content.startswith(b"\xff\xd8"):
-                    raise ApplicationError("INVALID_MEDIA", "Frigate did not return a valid snapshot.", 502)
-        except httpx.HTTPError:
-            raise ApplicationError("MEDIA_UNAVAILABLE", "The snapshot service is unavailable. Try again shortly.", 502) from None
+                async for chunk in result.aiter_bytes(chunk_size=65536):
+                    if len(data) + len(chunk) > 16 * 1024 * 1024:
+                        raise ApplicationError("MEDIA_TOO_LARGE", "The camera snapshot exceeds the size limit.", 413)
+                    data.extend(chunk)
+    except httpx.HTTPError:
+        raise ApplicationError("MEDIA_UNAVAILABLE", "The snapshot service is unavailable. Try again shortly.", 502) from None
+    if not data.startswith(b"\xff\xd8"):
+        raise ApplicationError("INVALID_MEDIA", "Frigate did not return a valid snapshot.", 502)
+    return bytes(data)
+
+
+async def serve_evidence(evidence, incident, principal, session):
+    """Serve an already authorized evidence record; callers validate their grant."""
+    if frigate_snapshot(evidence, incident):
+        content = await frigate_snapshot_bytes(incident)
         await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
-        return Response(result.content, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+        return Response(content, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
     path = media_path(evidence.file_path)
     await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
     return FileResponse(path, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})

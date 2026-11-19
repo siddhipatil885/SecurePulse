@@ -24,6 +24,7 @@ from app.models.operations import (AuditRecord, IncidentStatusHistory, Notificat
 from app.repositories.cameras import CameraRepository
 from app.repositories.events import EventRepository
 from app.realtime.publisher import EventPublisher
+from app.services.closure_report import CLOSURE_STATUSES, save_closure_report
 from app.services.person_tracker import PersonTracker, TrackedPerson
 from app.services.metadata_budget import compact_metadata, metadata_digest
 
@@ -225,6 +226,8 @@ class EventProcessor:
                             correlation_id=self._correlation_id(detection, lifecycle, revision),
                         )
                     )
+                    if existing.status in CLOSURE_STATUSES:
+                        await save_closure_report(self.session, existing.property_id, "camera", existing.id)
 
                 try:
                     await self.session.commit()

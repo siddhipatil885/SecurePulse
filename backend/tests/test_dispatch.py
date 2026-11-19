@@ -349,12 +349,27 @@ async def test_marshal_progress_and_completion_resolve_incident(factory):
             expected_version=3,
             actor_subject="marshal:1",
         )
-        completed = await service.marshal_progress(
+        await service.marshal_progress(
             offer_id=offer.id,
             user_id=1,
-            status="COMPLETED",
+            status="INVESTIGATING",
             expected_version=4,
             actor_subject="marshal:1",
+        )
+        await service.marshal_progress(
+            offer_id=offer.id,
+            user_id=1,
+            status="PENDING_REVIEW",
+            expected_version=5,
+            actor_subject="marshal:1",
+            review_summary="Investigation completed; no ongoing threat found.",
+        )
+        completed = await service.supervisor_review(
+            offer_id=offer.id,
+            expected_version=6,
+            approved=True,
+            reason="Supervisor accepted the investigation findings.",
+            actor_subject="dispatcher:1",
         )
         await session.commit()
 
@@ -376,6 +391,8 @@ async def test_marshal_progress_and_completion_resolve_incident(factory):
             "ACCEPTED",
             "EN_ROUTE",
             "ON_SCENE",
+            "INVESTIGATING",
+            "PENDING_REVIEW",
             "COMPLETED",
         ]
 
@@ -741,9 +758,24 @@ async def test_detection_to_resolution_drill_with_fake_notification_provider(
         await service.marshal_progress(
             offer_id=offer.id,
             user_id=1,
-            status="COMPLETED",
+            status="INVESTIGATING",
             expected_version=4,
             actor_subject="marshal:1",
+        )
+        await service.marshal_progress(
+            offer_id=offer.id,
+            user_id=1,
+            status="PENDING_REVIEW",
+            expected_version=5,
+            actor_subject="marshal:1",
+            review_summary="Investigation completed; no ongoing threat found.",
+        )
+        await service.supervisor_review(
+            offer_id=offer.id,
+            expected_version=6,
+            approved=True,
+            reason="Supervisor accepted the investigation findings.",
+            actor_subject="dispatcher:1",
         )
         await session.commit()
 
@@ -775,6 +807,8 @@ async def test_detection_to_resolution_drill_with_fake_notification_provider(
             "ACCEPTED",
             "EN_ROUTE",
             "ON_SCENE",
+            "INVESTIGATING",
+            "PENDING_REVIEW",
             "COMPLETED",
         ]
         assert attempts

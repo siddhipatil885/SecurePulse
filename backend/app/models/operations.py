@@ -218,6 +218,21 @@ class AssignmentEvent(Base):
     assignment = relationship("Assignment", back_populates="events")
 
 
+class ClosureReport(Base):
+    __tablename__ = "closure_reports"
+    __table_args__ = (
+        CheckConstraint("(security_event_id IS NULL) <> (reporter_incident_id IS NULL)", name="ck_closure_reports_source"),
+        Index("ix_closure_reports_camera", "property_id", "security_event_id", "id"),
+        Index("ix_closure_reports_reporter", "property_id", "reporter_incident_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), nullable=False)
+    security_event_id: Mapped[int | None] = mapped_column(ForeignKey("security_events.id", ondelete="CASCADE"))
+    reporter_incident_id: Mapped[int | None] = mapped_column(ForeignKey("reporter_incidents.id", ondelete="CASCADE"))
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
 class MarshalLocationHistory(Base):
     __tablename__ = "marshal_location_history"
     __table_args__ = (

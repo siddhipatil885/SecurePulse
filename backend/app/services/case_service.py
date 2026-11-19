@@ -13,6 +13,7 @@ from app.schemas.case import (CaseCommand, CaseDetail, CaseEvidence, CaseEvidenc
     CaseLocation, CasePage, CaseSummary, CaseTimelineItem, CaseTimelinePage)
 from app.schemas.dispatch import OfferView, ResponderLocation
 from app.services.location import distance_metres, estimate_eta_seconds, MIN_MOVING_SPEED_MPS
+from app.services.closure_report import CLOSURE_STATUSES, save_closure_report
 
 ACTIVE_ASSIGNMENTS = ("OFFERED", "ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW")
 TRANSITIONS = {
@@ -201,6 +202,8 @@ class CaseService:
             kind="CASE_STATUS_CHANGED", destination=f"property:{property_id}:dispatchers",
             dedupe_key=f"case:{uuid4().hex}", payload={"source": source, "source_id": source_id,
                 "status": new_status, "reporter_incident_id": source_id if source == "reporter" else None}))
+        if stored_status in CLOSURE_STATUSES:
+            await save_closure_report(self.session, property_id, source, source_id)
         await self.session.commit()
         return await self.detail(property_id, source, source_id)
 
@@ -236,7 +239,7 @@ class CaseService:
         condition = model.event_id == source_id if source == "camera" else model.incident_id == source_id
         standard = (await self.session.scalars(select(model).where(condition))).all()
         marshal_query = select(MarshalEvidence, Assignment.id).join(Assignment, Assignment.id == MarshalEvidence.assignment_id).where(
-            Assignment.property_id == property_id, assignment_filter(source, source_id))
+            MarshalEvidence.property_id == property_id, Assignment.property_id == property_id, assignment_filter(source, source_id))
         uploaded = (await self.session.execute(marshal_query)).all()
         combined = [(item.timestamp if source == "camera" else item.created_at,
                      CaseEvidence(id=item.id, kind=item.type if source == "camera" else "ATTACHMENT",

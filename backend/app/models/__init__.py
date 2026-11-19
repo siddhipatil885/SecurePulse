@@ -14,6 +14,7 @@ from app.models.operations import (
     AssignmentEvent,
     AssignmentMessage,
     AuditRecord,
+    ClosureReport,
     IncidentStatusHistory,
     MarshalAvailability,
     MarshalLocationHistory,
@@ -29,7 +30,7 @@ from app.models.operations import (
 __all__ = [
     "Alert", "Assignment", "AssignmentEvent", "AuditRecord", "Camera", "CameraHealthObservation", "Evidence",
     "IncidentStatusHistory", "MarshalAvailability", "MarshalLocationHistory", "MarshalEvidence", "MarshalProfile", "MarshalOnboarding", "NotificationAttempt",
-    "AssignmentMessage",
+    "AssignmentMessage", "ClosureReport",
     "NotificationOutbox", "NotificationPreference", "Property", "PropertyMembership",
     "SecurityEvent", "UserDeviceToken",
     "ReporterIncident", "ReporterIncidentEvidence", "ReporterIncidentTimeline",

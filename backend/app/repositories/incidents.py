@@ -108,4 +108,8 @@ class IncidentRepository:
                 details={"previous_status": previous_status, "new_status": new_status, "reason": reason},
             )
         )
+        from app.services.closure_report import CLOSURE_STATUSES, save_closure_report
+
+        if new_status in CLOSURE_STATUSES:
+            await save_closure_report(self.session, incident.property_id, "camera", incident.id)
         await self.session.commit()

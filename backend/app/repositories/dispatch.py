@@ -342,6 +342,10 @@ class DispatchRepository:
                 },
             )
         )
+        from app.services.closure_report import save_closure_report
+
+        await save_closure_report(self.session, incident.property_id,
+                                  "camera" if incident_id is not None else "reporter", incident.id)
 
     async def set_incident_status(
         self,

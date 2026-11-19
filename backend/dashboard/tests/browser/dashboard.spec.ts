@@ -163,12 +163,15 @@ test('mobile reports stream into the operator queue with evidence, actions and m
   let assignment = { id: detail.dispatch.assignment_id, version: detail.dispatch.version };
   const marshalLogin = await page.request.post('/api/v1/auth/login', { data: { email: 'marshal@example.test', password } });
   const marshalHeaders = { Authorization: `Bearer ${(await marshalLogin.json()).access_token}` };
-  for (const status of ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'COMPLETED']) {
+  for (const status of ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']) {
     const response = await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/${status === 'ACCEPTED' ? 'accept' : 'progress'}`, {
-      headers: marshalHeaders, data: { expected_version: assignment.version, ...(status === 'ACCEPTED' ? {} : { status }) },
+      headers: marshalHeaders, data: { expected_version: assignment.version, ...(status === 'ACCEPTED' ? {} : { status }),
+        ...(status === 'PENDING_REVIEW' ? { review_summary: 'Checked the entrance and reviewed the evidence.' } : {}) },
     });
     expect(response.status()).toBe(200); assignment = await response.json();
   }
+  await page.getByLabel('Supervisor review notes').fill('Verified the investigation summary.');
+  await page.getByRole('button', { name: 'Approve and close', exact: true }).click();
   await expect(page.getByText(/Assignment #\d+ · COMPLETED · Marshal #1/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Cancel assignment', exact: true })).toHaveCount(0);
   expect((await (await page.request.get(`/api/v1/reporter/incidents/${report.id}`, { headers: bearer })).json()).status).toBe('RESOLVED');

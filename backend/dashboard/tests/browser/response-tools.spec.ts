@@ -56,13 +56,25 @@ test('live marshal positions refresh without a click, export in the report and d
   const report = JSON.parse(await readFile((await download.path())!, 'utf8'));
   expect(report.incident.source_id).toBe(incident.id);
   expect(report.incident.latest_assignment.responder_location.latitude).toBe(19.001);
-  expect(report.tracking.location_history_included).toBe(false);
+  expect(report.tracking.location_history_included).toBe(true);
+  expect(report.location_history.map((point: { latitude: number }) => point.latitude)).toContain(19.001);
   let version = assignment.version;
-  for (const status of ['EN_ROUTE', 'ON_SCENE', 'COMPLETED']) {
-    const result = await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/progress`, { headers: marshal, data: { expected_version: version, status } });
+  for (const status of ['EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']) {
+    const result = await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/progress`, { headers: marshal,
+      data: { expected_version: version, status, ...(status === 'PENDING_REVIEW' ? { review_summary: 'Checked and secured the property entrance.' } : {}) } });
     expect(result.status()).toBe(200); version = (await result.json()).version;
   }
+  const closed = await page.request.post(`/api/v1/dashboard/properties/1/cases/reporter/${incident.id}/assignments/${assignment.id}/review`, {
+    headers: { 'X-Dashboard-Request': '1' },
+    data: { expected_version: version, approved: true, reason: 'Verified the response summary.' },
+  });
+  expect(closed.status()).toBe(200);
   await expect(page.getByLabel('Responder location', { exact: true })).toHaveCount(0);
+  for (const [label, extension] of [['Download printable report', 'html'], ['Download evidence bundle', 'zip']]) {
+    const file = page.waitForEvent('download');
+    await page.getByRole('button', { name: label, exact: true }).click();
+    expect((await file).suggestedFilename()).toBe(`property-1-reporter-incident-${incident.id}-report.${extension}`);
+  }
 });
 
 test('stale positions are labelled and their arrival estimates are hidden', async ({ page }) => {

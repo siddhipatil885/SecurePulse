@@ -1,12 +1,15 @@
 """Real SQL operator flows over both incident sources; no deployment DB or MQTT."""
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
+import json
 from uuid import uuid4
+from zipfile import ZipFile
 
 import jwt
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -17,8 +20,8 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.reporter_auth import hash_password
 from app.database.base import Base
 from app.main import app
-from app.models import (Assignment, AssignmentEvent, AuditRecord, Camera, Evidence,
-    IncidentStatusHistory, MarshalAvailability, MarshalProfile, NotificationOutbox,
+from app.models import (Assignment, AssignmentEvent, AuditRecord, Camera, ClosureReport, Evidence,
+    IncidentStatusHistory, MarshalAvailability, MarshalEvidence, MarshalLocationHistory, MarshalProfile, NotificationOutbox,
     Property, PropertyMembership, ReporterIncident, ReporterIncidentEvidence,
     ReporterIncidentTimeline, SecurityEvent, User)
 
@@ -335,6 +338,65 @@ async def test_download_report_includes_evidence_beyond_the_first_page(site, sou
     assert len(result.json()['evidence']) == 106
     assert len({row['id'] for row in result.json()['evidence']}) == 106
     assert 'file_path' not in result.text and 'private-' not in result.text
+
+
+@pytest.mark.parametrize("source", ["camera", "reporter"])
+async def test_closure_snapshot_preserves_gps_and_exports_private_media(site, source):
+    client, factory = site
+    await login(client)
+    now = datetime.now(timezone.utc)
+    async with factory() as session:
+        assignment = Assignment(property_id=1, marshal_profile_id=1, status="COMPLETED", expires_at=now,
+            idempotency_key="closure-test-assignment", security_event_id=1 if source == "camera" else None,
+            reporter_incident_id=1 if source == "reporter" else None)
+        session.add(assignment)
+        await session.flush()
+        session.add(MarshalLocationHistory(assignment_id=assignment.id, property_id=1, marshal_profile_id=1,
+            latitude=19.51, longitude=72.49, recorded_at=now))
+        session.add(MarshalEvidence(assignment_id=assignment.id, property_id=1, uploader_user_id=4,
+            media_type="image/png", file_path="manual.png", original_filename="../../field.png",
+            byte_size=14, idempotency_key="closure-test-upload", sha256="0" * 64))
+        item = await session.get(SecurityEvent if source == "camera" else ReporterIncident, 1)
+        setattr(item, "reason" if source == "camera" else "description", "<script>unsafe</script>")
+        await session.commit()
+
+    base = CASES + f"/{source}/1"
+    assert (await client.post(base + "/commands", json=command("resolve"))).status_code == 200
+    async with factory() as session:
+        snapshot = await session.scalar(select(ClosureReport.snapshot))
+        assert snapshot["incident"]["status"] == "RESOLVED"
+        assert snapshot["location_history"][0]["latitude"] == 19.51
+        await session.execute(delete(MarshalLocationHistory))
+        await session.commit()
+    assert (await client.get(base + "/report")).json() == snapshot
+    printable = await client.get(base + "/report/export?format=html")
+    assert printable.status_code == 200 and "GPS history" in printable.text
+    assert "&lt;script&gt;unsafe&lt;/script&gt;" in printable.text and "<script>" not in printable.text
+    assert printable.headers["cache-control"] == "no-store"
+    bundle = await client.get(base + "/report/export?format=zip")
+    assert bundle.status_code == 200
+    with ZipFile(BytesIO(bundle.content)) as archive:
+        assert json.loads(archive.read("report.json")) == snapshot
+        manifest = json.loads(archive.read("media-manifest.json"))
+        names = {item["source"]: item["file"] for item in manifest}
+        assert archive.read(names["incident"]) == (b"\xff\xd8camera" if source == "camera" else b"\x89PNG\r\n\x1a\nmanual")
+        assert archive.read(names["marshal"]) == b"\x89PNG\r\n\x1a\nmanual"
+        assert all(".." not in name for name in archive.namelist())
+    async with factory() as session:
+        model = Evidence if source == "camera" else ReporterIncidentEvidence
+        await session.execute(update(model).where(model.id == 1).values(file_path="missing.png"))
+        await session.commit()
+    second = await client.get(base + "/report/export?format=zip")
+    with ZipFile(BytesIO(second.content)) as archive:
+        manifest = json.loads(archive.read("media-manifest.json"))
+        assert next(x for x in manifest if x["source"] == "incident")["omitted"] == "MEDIA_NOT_FOUND"
+    assert (await client.post(base + "/commands", json=command("reopen", "RESOLVED"))).status_code == 200
+    assert (await client.get(base + "/report")).json()["incident"]["status"] == "OPEN"
+    assert (await client.post(base + "/commands", json=command("resolve"))).status_code == 200
+    async with factory() as session:
+        assert await session.scalar(select(func.count()).select_from(ClosureReport)) == 2
+    await login(client, "reporter")
+    assert (await client.get(base + "/report/export?format=zip")).status_code == 403
 
 
 async def test_case_updates_are_published_only_to_the_authorized_property(site):

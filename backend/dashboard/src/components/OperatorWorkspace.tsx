@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { request } from '../api';
+import { download, request } from '../api';
 import { casePath } from '../cases';
 import type { Assignment, CaseDetail, CaseEvidence, CaseSummary, Marshal, Page, TimelineItem } from '../cases';
 
@@ -102,19 +102,21 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
     finally { setBusy(false); setRevision(value => value + 1); }
   }
   /** Export case JSON with a bounded request that cleanup cancels on navigation. */
-  async function downloadReport() {
+  async function downloadReport(format: 'json' | 'html' | 'zip' = 'json') {
     if (!data || reportRequest.current) return;
     const controller = new AbortController();
     reportRequest.current = controller;
     setReportBusy(true); setActionError('');
-    const timeout = window.setTimeout(() => controller.abort(), 30000);
+    const timeout = window.setTimeout(() => controller.abort(), format === 'zip' ? 60000 : 30000);
     try {
-      const report = await request<unknown>(`${path}/report`, { signal: controller.signal });
+      const options = { signal: controller.signal };
+      const blob = format === 'json'
+        ? new Blob([JSON.stringify(await request<unknown>(`${path}/report`, options), null, 2)], { type: 'application/json' })
+        : await download(`${path}/report/export?format=${format}`, options);
       if (controller.signal.aborted || !mounted.current) return;
-      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
-      link.href = url; link.download = `property-${propertyId}-${selected.source}-incident-${selected.source_id}-report.json`;
+      link.href = url; link.download = `property-${propertyId}-${selected.source}-incident-${selected.source_id}-report.${format}`;
       document.body.append(link);
       try { link.click(); }
       finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
@@ -133,13 +135,16 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
   const validPosition = position && Number.isFinite(position.latitude) && Math.abs(position.latitude) <= 90 && Number.isFinite(position.longitude) && Math.abs(position.longitude) <= 180;
   const locationAge = position ? clock - Date.parse(position.updated_at) : NaN;
   const recentPosition = clock > 0 && Number.isFinite(locationAge) && locationAge >= -5000 && locationAge <= 30000;
+  const chatAssignmentId = assignment && ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.status)
+    ? assignment.id
+    : null;
   useEffect(() => {
-    if (!assignment || !['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.status)) { setChatMessages([]); return; }
+    if (chatAssignmentId === null) return;
     let alive = true;
-    const load = async () => { try { const result = await request<{ items: typeof chatMessages }>(`${path}/assignments/${assignment.id}/messages`); if (alive) setChatMessages(result.items); } catch { /* The incident panel reports access errors separately. */ } };
+    const load = async () => { try { const result = await request<{ items: typeof chatMessages }>(`${path}/assignments/${chatAssignmentId}/messages`); if (alive) setChatMessages(result.items); } catch { /* The incident panel reports access errors separately. */ } };
     void load(); const timer = window.setInterval(() => void load(), 3000);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [path, assignment?.id, assignment?.status]);
+  }, [path, chatAssignmentId]);
   return <section className="incident-panel incident-detail" aria-label="Incident details">
     <h2>{selected.source === 'camera' ? 'Camera incident' : 'Reported incident'} #{selected.source_id}</h2>
     {!data && !error && <p role="status">Loading incident…</p>}
@@ -196,7 +201,8 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
           finally { setBusy(false); }
         }}><label>Message response team<input value={chatDraft} maxLength={2000} onChange={event => setChatDraft(event.target.value)} /></label><button disabled={busy || !chatDraft.trim()}>Send message</button></form></section>}
       <button disabled={busy || reportBusy} onClick={() => void downloadReport()}>{reportBusy ? 'Preparing report…' : 'Download incident report'}</button>
-      <p>The JSON report includes timeline, notes, notification history and evidence references. Historical GPS is not recorded.</p>
+      <button disabled={busy || reportBusy} onClick={() => void downloadReport('html')}>Download printable report</button>
+      <button disabled={busy || reportBusy} onClick={() => void downloadReport('zip')}>Download evidence bundle</button>
       {active && <button disabled={busy} onClick={() => void mutate('cancel')}>Cancel assignment</button>}
       {detail.dispatch_allowed && (data.marshals.length ? <form onSubmit={event => void mutate('offer', event)} aria-label="Dispatch assignment"><fieldset disabled={busy}>
         <label>Marshal<select aria-label="Marshal" required value={marshalId} onChange={e => setMarshalId(e.target.value)}>

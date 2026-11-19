@@ -89,7 +89,14 @@ async def test_progress_notes_conflicts_and_history(factory):
         assert (await client.post(path + '/notes', json={'text': 'Investigated entrance. No ongoing threat.', 'expected_version': version})).status_code == 201
         detail = (await client.get(path)).json()
         assert detail['timeline'][-1]['note'] == 'Investigated entrance. No ongoing threat.'
-        assert (await client.post(f'/api/v1/dispatch/offers/{assignment_id}/progress', json={'expected_version': version, 'status': 'COMPLETED'})).status_code == 200
-        assert (await client.get('/api/v1/marshal/assignments')).json()['items'] == []
-        assert (await client.get('/api/v1/marshal/assignments?history=true')).json()['items'][0]['status'] == 'COMPLETED'
-        assert (await client.post(path + '/notes', json={'text': 'After completion', 'expected_version': version + 1})).status_code == 409
+        investigating = await client.post(f'/api/v1/dispatch/offers/{assignment_id}/progress', json={'expected_version': version, 'status': 'INVESTIGATING'})
+        assert investigating.status_code == 200
+        pending_review = await client.post(f'/api/v1/dispatch/offers/{assignment_id}/progress', json={
+            'expected_version': investigating.json()['version'],
+            'status': 'PENDING_REVIEW',
+            'review_summary': 'Investigated entrance. No ongoing threat remains.',
+        })
+        assert pending_review.status_code == 200
+        assert (await client.get('/api/v1/marshal/assignments')).json()['items'][0]['status'] == 'PENDING_REVIEW'
+        assert (await client.get('/api/v1/marshal/assignments?history=true')).json()['items'] == []
+        assert (await client.post(path + '/notes', json={'text': 'After submission', 'expected_version': pending_review.json()['version']})).status_code == 409

@@ -1,27 +1,30 @@
 """Unified operator cases without replacing mobile or camera incident endpoints."""
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from uuid import uuid4
 
 import jwt
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dashboard import browser_request, property_access
 from app.api import evidence as evidence_api
+from app.api.report_exports import media_bundle, printable_report
 from app.core.auth import Principal
 from app.core.config import get_settings
 from app.core.dependencies import get_session, get_event_publisher, get_mutation_rate_limiter
 from app.core.exceptions import ApplicationError
-from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalEvidence, NotificationAttempt, NotificationOutbox, User
+from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalEvidence, User
 from app.repositories.dispatch import DispatchRepository
 from app.schemas.case import (AssignmentCancel, CaseAssignmentPage, CaseCommand, CaseDetail,
     CaseEvidencePage, CaseOffer, CasePage, CaseSeverity, CaseSource, CaseStatus, CaseTimelinePage, OperatorMarshal)
 from app.schemas.dispatch import OfferView, SupervisorReview
-from app.schemas.report import IncidentReport, NotificationReport
+from app.schemas.report import IncidentReport
+from app.services.closure_report import get_report
 from app.services.case_service import CaseService, assignment_filter
 from app.services.dispatch_service import DispatchService
-from app.services.reporter_storage import ReporterStorage
+from app.services.reporter_storage import HEADERS, ReporterStorage
 
 router = APIRouter(prefix="/dashboard/properties/{property_id}/cases", tags=["operator-cases"],
                    dependencies=[Depends(browser_request)])
@@ -89,86 +92,28 @@ async def evidence(property_id: int, source: CaseSource, source_id: int,
 @router.get("/{source}/{source_id}/report", response_model=IncidentReport)
 async def report(property_id: int, source: CaseSource, source_id: int,
                  principal: Principal = Depends(operator), session: AsyncSession = Depends(get_session)):
-    """Build an audited report for an authorized property's incident.
-
-    Include every timeline and evidence-metadata page, assignment history and
-    matching notification attempts. Media bytes and historical GPS are excluded.
-    Request a retry if pagination can no longer supply the expected records.
-    """
-    service = CaseService(session)
-    incident = await service.detail(property_id, source, source_id)
-    timeline_page = await service.timeline(property_id, source, source_id, 1, 100)
-    timeline = list(timeline_page.items)
-    page = 1
-    while len(timeline) < timeline_page.total:
-        page += 1
-        next_page = await service.timeline(property_id, source, source_id, page, 100)
-        if not next_page.items:
-            raise ApplicationError('REPORT_CHANGED', 'Incident history changed while generating the report. Retry.', 409)
-        timeline.extend(next_page.items)
-    evidence_page = await service.evidence(property_id, source, source_id, 1, 100)
-    evidence = list(evidence_page.items)
-    page = 1
-    while len(evidence) < evidence_page.total:
-        page += 1
-        next_page = await service.evidence(property_id, source, source_id, page, 100)
-        if not next_page.items:
-            raise ApplicationError('REPORT_CHANGED', 'Incident evidence changed while generating the report. Retry.', 409)
-        evidence.extend(next_page.items)
-    assignments = list((await session.scalars(
-        select(Assignment).where(
-            Assignment.property_id == property_id,
-            assignment_filter(source, source_id),
-        ).order_by(Assignment.offered_at, Assignment.id)
-    )).all())
-    outboxes = list((await session.scalars(
-        select(NotificationOutbox).where(
-            NotificationOutbox.property_id == property_id,
-            NotificationOutbox.security_event_id == source_id if source == 'camera'
-            else NotificationOutbox.payload['reporter_incident_id'].as_integer() == source_id,
-        ).order_by(NotificationOutbox.created_at, NotificationOutbox.id)
-    )).all())
-    notification_rows = []
-    for row in outboxes:
-        attempts = list((await session.scalars(
-            select(NotificationAttempt).where(NotificationAttempt.outbox_id == row.id)
-            .order_by(NotificationAttempt.attempt_number)
-        )).all())
-        notification_rows.append(NotificationReport(
-            kind=row.kind,
-            destination=row.destination,
-            status=row.status,
-            attempts=len(attempts),
-            last_attempt_at=attempts[-1].attempted_at if attempts else None,
-        ))
-    occurred_at = incident.occurred_at
-    resolved_at = next(
-        (item.occurred_at for item in reversed(timeline)
-         if item.status in {"RESOLVED", "CLOSED", "COMPLETED"}),
-        None,
-    )
-    duration = (resolved_at - occurred_at).total_seconds() if resolved_at else None
+    result = await get_report(session, property_id, source, source_id)
     await audit(session, property_id, source, source_id, principal.subject, "CASE_REPORT_GENERATED")
-    return IncidentReport(
-        generated_at=datetime.now(timezone.utc),
-        incident=incident,
-        timeline=timeline,
-        evidence=evidence,
-        assignments=[OfferView.model_validate(item) for item in assignments],
-        notifications=notification_rows,
-        metrics={
-            "response_duration_seconds": duration,
-            "dispatch_count": len(assignments),
-            "notification_count": len(notification_rows),
-        },
-        tracking={
-            "location_history_included": False,
-            "latest_location_included": bool(
-                incident.latest_assignment and incident.latest_assignment.responder_location
-            ),
-            "note": "Historical GPS points are not retained in this deployment.",
-        },
-    )
+    return result
+
+
+@router.get("/{source}/{source_id}/report/export")
+async def export_report(property_id: int, source: CaseSource, source_id: int,
+                        format: Literal["html", "zip"], principal: Principal = Depends(operator),
+                        session: AsyncSession = Depends(get_session)):
+    report = await get_report(session, property_id, source, source_id)
+    if format == "zip":
+        content = await media_bundle(session, ReporterStorage(get_settings()), report)
+        media_type = "application/zip"
+    else:
+        content = printable_report(report)
+        media_type = "text/html"
+    await audit(session, property_id, source, source_id, principal.subject, "CASE_REPORT_EXPORTED", {"format": format})
+    filename = f"property-{property_id}-{source}-incident-{source_id}-report.{format}"
+    return Response(content, media_type=media_type, headers={
+        **HEADERS, "Content-Disposition": f'attachment; filename="{filename}"',
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    })
 
 
 async def audit(session, property_id, source, source_id, actor, action, details=None):
@@ -343,8 +288,10 @@ async def content(property_id: int, source: CaseSource, source_id: int, evidence
     settings = get_settings()
     try:
         claims = jwt.decode(grant, settings.jwt_secret, algorithms=[settings.jwt_algorithm], audience="operator-case-evidence",
-            options={"require": ["aud", "exp", "sub", "source", "source_id", "property_id", "evidence_id", "media_source", "assignment_id"]})
-        if (claims["sub"], claims["source"], claims["source_id"], claims["property_id"], claims["evidence_id"], claims["media_source"], claims["assignment_id"]) != (
+            # assignment_id is deliberately null for incident media. Requiring it
+            # makes PyJWT reject every normal evidence grant as missing.
+            options={"require": ["aud", "exp", "sub", "source", "source_id", "property_id", "evidence_id", "media_source"]})
+        if (claims["sub"], claims["source"], claims["source_id"], claims["property_id"], claims["evidence_id"], claims["media_source"], claims.get("assignment_id")) != (
                 principal.subject, source, source_id, property_id, evidence_id, media_source, assignment_id):
             raise ValueError("Grant binding mismatch")
     except (jwt.InvalidTokenError, ValueError, TypeError):

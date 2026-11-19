@@ -395,7 +395,7 @@ async def evidence_access(assignment_id: int, evidence_id: int, source: str = Qu
 
 
 @router.get('/assignments/{assignment_id}/evidence/{evidence_id}/content')
-async def evidence_content(assignment_id: int, evidence_id: int, source: str = Query('incident', pattern='^(incident|marshal)$'), grant: str = Query(min_length=1, max_length=4096),
+async def evidence_content(assignment_id: int, evidence_id: int, source: str = Query('incident', pattern='^(incident|marshal|camera|reporter)$'), grant: str = Query(min_length=1, max_length=4096),
                            range_header: str | None = Header(None, alias='Range'), user: User = Depends(get_reporter),
                            session: AsyncSession = Depends(get_session)):
     settings = get_settings()
