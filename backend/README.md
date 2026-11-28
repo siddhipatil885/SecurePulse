@@ -2,6 +2,11 @@
 
 This directory contains the active FastAPI backend for SecurePulse.
 
+Current implementation and outstanding validation are tracked in
+[the implementation review](../docs/status/implementation-2026-11-28.md).
+For operator/responder access, dispatch workers and optional webhook delivery,
+see [the dispatch runbook](../docs/runbooks/dispatch.md).
+
 For the full architecture, feature overview, and project setup, see the canonical project guide in [PROJECT_README.md](PROJECT_README.md).
 
 ## Backend-specific setup

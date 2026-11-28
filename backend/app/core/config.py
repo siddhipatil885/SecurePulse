@@ -62,6 +62,8 @@ class Settings(BaseSettings):
         default="HS256", validation_alias="JWT_ALGORITHM"
     )
     jwt_issuer: str | None = Field(default=None, validation_alias="JWT_ISSUER")
+    notification_webhook_url: str = Field(default="", validation_alias="NOTIFICATION_WEBHOOK_URL")
+    notification_webhook_token: str = Field(default="", validation_alias="NOTIFICATION_WEBHOOK_TOKEN")
     mqtt_host: str = Field(default="localhost", validation_alias="MQTT_HOST")
     mqtt_port: int = Field(default=1883, ge=1, le=65535, validation_alias="MQTT_PORT")
     frigate_mqtt_topic: str = Field(

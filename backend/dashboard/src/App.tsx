@@ -1,8 +1,9 @@
 import Dashboard from './components/Dashboard'
+import MarshalPortal from './components/MarshalPortal'
 
 function App() {
   return (
-    <Dashboard />
+    new URLSearchParams(window.location.search).get('mode') === 'marshal' ? <MarshalPortal /> : <Dashboard />
   )
 }
 

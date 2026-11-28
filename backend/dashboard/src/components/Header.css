@@ -3,7 +3,10 @@
   justify-content: space-between;
   align-items: center;
   padding: 0 24px;
-  height: 60px;
+  min-height: 60px;
+  flex-shrink: 0;
+  padding-top: 10px;
+  padding-bottom: 10px;
   background-color: var(--bg-panel);
   border-bottom: 1px solid var(--border-subtle);
 }

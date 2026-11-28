@@ -10,7 +10,7 @@ from app.repositories.incidents import IncidentRepository
 class IncidentService:
     _commands = {
         "acknowledge": ({"OPEN"}, "ACKNOWLEDGED"),
-        "resolve": ({"OPEN", "ACKNOWLEDGED"}, "RESOLVED"),
+        "resolve": ({"OPEN", "ACKNOWLEDGED", "CONFIRMED"}, "RESOLVED"),
         "dismiss": ({"OPEN", "ACKNOWLEDGED", "UNCLASSIFIED"}, "DISMISSED"),
         "reopen": ({"RESOLVED", "DISMISSED", "CLOSED"}, "OPEN"),
     }

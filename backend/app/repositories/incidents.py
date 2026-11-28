@@ -1,10 +1,12 @@
 """Transactional incident history, evidence, and audit persistence."""
 
-from sqlalchemy import select
+from datetime import datetime, timezone
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.evidence import Evidence
-from app.models.operations import AuditRecord, IncidentStatusHistory
+from app.models.operations import Assignment, AssignmentEvent, AuditRecord, IncidentStatusHistory
+from app.models.alert import Alert
 from app.models.security_event import SecurityEvent
 
 
@@ -82,6 +84,21 @@ class IncidentRepository:
     ) -> None:
         previous_status = incident.status
         incident.status = new_status
+        if new_status in {"RESOLVED", "DISMISSED", "CLOSED"}:
+            await self.session.execute(update(Alert).where(Alert.security_event_id == incident.id).values(status=new_status))
+            assignments = (await self.session.scalars(select(Assignment).where(
+                Assignment.security_event_id == incident.id,
+                Assignment.status.in_(["OFFERED", "ACCEPTED", "EN_ROUTE", "ON_SCENE"]),
+            ))).all()
+            for assignment in assignments:
+                previous_assignment_status = assignment.status
+                assignment.status = "CANCELLED"
+                assignment.closed_at = datetime.now(timezone.utc)
+                assignment.version += 1
+                self.session.add(AssignmentEvent(assignment_id=assignment.id,
+                    previous_status=previous_assignment_status, new_status="CANCELLED",
+                    actor_subject=actor_subject, reason=f"Incident changed to {new_status}: {reason}",
+                    correlation_id=correlation_id))
         self.session.add(
             IncidentStatusHistory(
                 security_event_id=incident.id,

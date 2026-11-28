@@ -4,7 +4,7 @@ import type { Camera, SecurityEvent } from './types';
 export function useCameras() {
   const { propertyId, state } = useAuth();
   return useQuery({ queryKey: ['cameras', state.profile?.id, propertyId], enabled: propertyId !== null && !!state.profile,
-    queryFn: ({ signal }) => api.cameras(propertyId!, signal) });
+    queryFn: ({ signal }) => api.cameras(propertyId!, signal), refetchInterval: 15_000 });
 }
 export function useEvents() {
   const { propertyId, state } = useAuth();
@@ -20,5 +20,5 @@ export function useSummary() {
 export function useDetail(kind: 'camera' | 'event', id: number) {
   const { propertyId, state } = useAuth();
   return useQuery<Camera | SecurityEvent>({ queryKey: [kind, state.profile?.id, propertyId, id], enabled: propertyId !== null && !!state.profile && Number.isSafeInteger(id) && id > 0,
-    queryFn: ({ signal }) => kind === 'camera' ? api.camera(propertyId!, id, signal) : api.event(propertyId!, id, signal) });
+    queryFn: ({ signal }) => kind === 'camera' ? api.camera(propertyId!, id, signal) : api.event(propertyId!, id, signal), refetchInterval: kind === 'camera' ? 15_000 : false });
 }

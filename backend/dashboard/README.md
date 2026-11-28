@@ -15,6 +15,46 @@ npm run dev
 The UI does not include fallback camera, alert, event, stream, or detection data.
 When the API is unavailable it shows an error state.
 
+## Operator and responder workflows
+
+Run `npm ci` and `npm run dev`. With backend authentication enabled, enter an
+operator token issued by `python -m app.provision_access --role operator` (see
+the required arguments in the [dispatch runbook](../../docs/runbooks/dispatch.md)).
+Tokens are held in memory and cleared on disconnect; reloading requires a new
+sign-in. REST, WebRTC signaling and the WebSocket handshake all authenticate.
+The WebSocket uses a protocol header rather than putting the token in its URL.
+
+Dashboard, Cameras, Events and Alerts are functional views. Event and alert
+history is paginated and filtered by the server. Incident details include review
+commands, reasons, history, catalogued evidence and response assignment controls.
+Evidence uses short-lived grants plus bearer authorization. Disabled cameras
+remain visible; an enabled camera is not assumed to be online.
+
+The responder portal is `/?mode=marshal`. It uses a separate restricted token,
+duty heartbeat, five-second assignment polling, assigned incident details and
+accept/reject/en-route/on-scene/resolve commands. Offers require an explicitly
+owner-confirmed incident and a subsequent operator request.
+
+WebSockets reconnect with bounded backoff. REST reconciles current state on
+reconnect and every 30 seconds; this is not a durable replay cursor. Production
+hosting must proxy `/api` (including WebSocket upgrades) to the backend, or set
+`VITE_API_BASE_URL` and optionally `VITE_WS_URL` at build time. Credentials must
+only be sent to a trusted backend over TLS outside local development.
+
+## Verification
+
+```sh
+npm test
+npm run lint
+npm run build
+npx playwright install chromium
+npm run test:e2e
+```
+
+Browser smoke tests intercept the API and exercise desktop and phone-width
+workflows. They do not replace live backend/camera integration tests. Visual QA
+screenshots and traces are written under ignored `test-results/`.
+
 ## Detection overlay
 
 The dashboard loads `/api/v1/tracks` and consumes `person_tracks` messages on
@@ -26,34 +66,3 @@ offsets, so boxes remain aligned when the card is resized.
 Set `VITE_DEBUG_DETECTIONS=true` only for development to display temporary
 track IDs and confidence. The normal operator view shows only a Person label
 and the current-person count; it never displays or stores facial identities.
-
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
-
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
-```
-
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.

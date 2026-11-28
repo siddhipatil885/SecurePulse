@@ -118,13 +118,22 @@ def require_scope(scope: str) -> Callable[..., Principal]:
     return dependency
 
 
-async def get_websocket_principal(websocket: WebSocket) -> Principal:
-    """Authenticate WebSocket clients using a bearer header or browser token query."""
-
+def websocket_token(websocket: WebSocket) -> str | None:
     authorization = websocket.headers.get("authorization", "")
     token = authorization.removeprefix("Bearer ").strip() if authorization else None
+    # Browsers cannot set Authorization. Carry the token in the handshake
+    # protocol header so it is not exposed in URL/access logs.
+    protocols = [value.strip() for value in websocket.headers.get("sec-websocket-protocol", "").split(",")]
+    if not token and len(protocols) == 2 and protocols[0] == "bearer":
+        token = protocols[1]
     if not token:
         token = websocket.query_params.get("access_token")
+    return token
+
+
+async def get_websocket_principal(websocket: WebSocket) -> Principal:
+    """Authenticate native bearer headers and browser protocol credentials."""
+    token = websocket_token(websocket)
     principal = authenticate_token(token)
     if "read" not in principal.scopes:
         raise ApplicationError("FORBIDDEN", "Read permission is required.", 403)

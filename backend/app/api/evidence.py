@@ -2,10 +2,11 @@
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import re
 from uuid import uuid4
 
 import jwt
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,8 +17,23 @@ from app.core.dependencies import get_session
 from app.core.exceptions import ApplicationError
 from app.models import Evidence, SecurityEvent
 from app.models.operations import AuditRecord
+from app.services.reporter_media import event_media
 
 router = APIRouter(prefix="/evidence", tags=["evidence"])
+
+
+def frigate_kind(evidence, incident):
+    # Old records pointed to the camera's latest snapshot. Resolve those through
+    # the associated event instead; the current camera frame is never evidence.
+    reference = evidence.file_path
+    remote = reference.startswith("frigate://events/") or (
+        reference.startswith("/api/v1/frigate/cameras/") and reference.endswith("/snapshot"))
+    if not remote:
+        return None
+    kind = {"SNAPSHOT": "snapshot", "CLIP": "clip"}.get(evidence.type.upper())
+    if kind is None or not incident.frigate_event_id or not re.fullmatch(r"[A-Za-z0-9_.-]{1,255}", incident.frigate_event_id):
+        raise ApplicationError("MEDIA_NOT_FOUND", "Recorded evidence is unavailable.", 404)
+    return kind
 
 
 def media_path(reference: str) -> Path:
@@ -59,7 +75,8 @@ async def grant_access(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     evidence, incident = await lookup(session, evidence_id, principal.property_ids)
-    media_path(evidence.file_path)
+    if frigate_kind(evidence, incident) is None:
+        media_path(evidence.file_path)
     settings = get_settings()
     if len(settings.jwt_secret) < 32:
         raise ApplicationError("MEDIA_NOT_CONFIGURED", "Evidence signing is not configured.", 503)
@@ -75,6 +92,7 @@ async def grant_access(
 @router.get("/{evidence_id}/content")
 async def content(
     evidence_id: int,
+    request: Request,
     grant: str = Query(min_length=1, max_length=4096),
     principal: Principal = Depends(require_scope("read")),
     session: AsyncSession = Depends(get_session),
@@ -92,6 +110,10 @@ async def content(
     evidence, incident = await lookup(session, evidence_id, principal.property_ids)
     if claims["property_id"] != incident.property_id:
         raise ApplicationError("INVALID_MEDIA_GRANT", "The evidence grant is invalid.", 401)
+    kind = frigate_kind(evidence, incident)
+    if kind is not None:
+        await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
+        return await event_media(incident, kind, request.headers.get("range"))
     path = media_path(evidence.file_path)
     await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
     return FileResponse(path, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})

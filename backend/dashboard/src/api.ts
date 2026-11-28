@@ -1,4 +1,9 @@
-import type { Camera, PersonTrack, SecurityAlert, SecurityEvent } from './types';
+import type {
+  Camera,
+  PersonTrack,
+  SecurityAlert,
+  SecurityEvent,
+} from "./types";
 
 interface ApiCamera {
   id: number;
@@ -21,23 +26,27 @@ interface ApiEvent {
   status: string;
   reason: string | null;
   metadata: Record<string, unknown>;
+  property_id: number;
 }
 
-interface EventPage {
+export interface EventPage {
   items: ApiEvent[];
+  page: number;
+  page_size: number;
+  total: number;
 }
 
 interface ApiTrack {
   track_id: string;
   camera_id: string;
-  object_type: 'person';
+  object_type: "person";
   first_seen: string;
   last_seen: string;
-  bounding_box: PersonTrack['boundingBox'];
+  bounding_box: PersonTrack["boundingBox"];
   confidence: number;
   frame_width: number;
   frame_height: number;
-  state: PersonTrack['state'];
+  state: PersonTrack["state"];
   face_visible: boolean | null;
 }
 
@@ -46,6 +55,8 @@ export interface DashboardData {
   events: SecurityEvent[];
   alerts: SecurityAlert[];
   tracksByCamera: Record<string, PersonTrack[]>;
+  activeAlertCount: number;
+  criticalAlertCount: number;
 }
 
 export function mapTrack(track: ApiTrack): PersonTrack {
@@ -64,23 +75,91 @@ export function mapTrack(track: ApiTrack): PersonTrack {
   };
 }
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '/api/v1').replace(/\/$/, '');
+export const apiBaseUrl = (
+  import.meta.env.VITE_API_BASE_URL ?? "/api/v1"
+).replace(/\/$/, "");
+let accessToken = "";
 
-async function get<T>(path: string): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`);
-  if (!response.ok) {
-    throw new Error(`API request failed: ${response.status} ${response.statusText}`);
+export function setAccessToken(token: string) {
+  accessToken = token.trim();
+}
+export function authorizationHeaders(): Record<string, string> {
+  return accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
   }
+}
+
+export async function apiFetch(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const headers = new Headers(init.headers);
+  Object.entries(authorizationHeaders()).forEach(([key, value]) =>
+    headers.set(key, value),
+  );
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new ApiError(
+      response.status,
+      body?.error?.message ??
+        body?.detail ??
+        `Request failed (${response.status})`,
+    );
+  }
+  return response;
+}
+
+export async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await apiFetch(path, { signal });
   return response.json() as Promise<T>;
 }
+
+export async function post<T>(path: string, body: unknown): Promise<T> {
+  const response = await apiFetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return response.json() as Promise<T>;
+}
+
+export function eventStreamUrl(): string {
+  const url = new URL(
+    import.meta.env.VITE_WS_URL ?? `${apiBaseUrl}/events/stream`,
+    window.location.href,
+  );
+  url.protocol =
+    url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
+  return url.toString();
+}
+
+export function eventStreamProtocols(): string[] {
+  return accessToken ? ["bearer", accessToken] : [];
+}
+
+export const isActiveIncident = (event: SecurityEvent) =>
+  !["RESOLVED", "DISMISSED", "CLOSED"].includes(
+    event.status?.toUpperCase() ?? "",
+  );
 
 function mapCamera(camera: ApiCamera): Camera {
   return {
     id: String(camera.id),
     name: camera.name,
     frigateCameraName: camera.frigate_camera_name,
-    status: camera.enabled ? 'enabled' : 'disabled',
-    lastSeen: camera.updated_at ?? camera.created_at ?? '',
+    status: camera.enabled ? "enabled" : "disabled",
+    lastSeen: camera.updated_at ?? camera.created_at ?? "",
   };
 }
 
@@ -95,6 +174,8 @@ export function mapEvent(event: ApiEvent): SecurityEvent {
     severity: event.severity,
     status: event.status,
     metadata: event.metadata,
+    propertyId: event.property_id,
+    reason: event.reason,
   };
 }
 
@@ -104,31 +185,57 @@ export function mapAlert(event: SecurityEvent): SecurityAlert {
   return {
     id: event.id,
     cameraId: event.cameraId,
-    severity: severity === 'critical' ? 'critical' : severity === 'high' ? 'warning' : 'info',
+    severity:
+      severity === "critical"
+        ? "critical"
+        : severity === "high"
+          ? "warning"
+          : "info",
     type: event.type,
     timestamp: event.timestamp,
-    status: status === 'resolved' ? 'resolved' : status === 'acknowledged' ? 'acknowledged' : 'active',
+    status:
+      status === "resolved"
+        ? "resolved"
+        : status === "acknowledged"
+          ? "acknowledged"
+          : "active",
   };
 }
 
-export async function fetchDashboardData(): Promise<DashboardData> {
-  const [apiCameras, eventPage, apiTracks] = await Promise.all([
-    get<ApiCamera[]>('/cameras?enabled=true'),
-    get<EventPage>('/events?page=1&page_size=100'),
-    get<Record<string, ApiTrack[]>>('/tracks'),
-  ]);
+export async function fetchDashboardData(
+  signal?: AbortSignal,
+): Promise<DashboardData> {
+  const [apiCameras, eventPage, apiTracks, alertPage, criticalPage] =
+    await Promise.all([
+      get<ApiCamera[]>("/cameras?page_size=100", signal),
+      get<EventPage>("/events?page=1&page_size=100", signal),
+      get<Record<string, ApiTrack[]>>("/tracks", signal),
+      get<EventPage>("/events?active_alerts=true&page_size=100", signal),
+      get<EventPage>(
+        "/events?active_alerts=true&severity=CRITICAL&page_size=1",
+        signal,
+      ),
+    ]);
   const events = eventPage.items.map(mapEvent);
-  const alerts = events
-    .filter((event) => event.status?.toLowerCase() !== 'resolved')
-    .filter((event) => ['high', 'critical'].includes(event.severity?.toLowerCase() ?? ''))
+  const alerts = alertPage.items
+    .map(mapEvent)
+    .filter(isActiveIncident)
+    .filter((event) =>
+      ["high", "critical"].includes(event.severity?.toLowerCase() ?? ""),
+    )
     .map(mapAlert);
 
   return {
     cameras: apiCameras.map(mapCamera),
     events,
     alerts,
+    activeAlertCount: alertPage.total,
+    criticalAlertCount: criticalPage.total,
     tracksByCamera: Object.fromEntries(
-      Object.entries(apiTracks).map(([cameraId, tracks]) => [cameraId, tracks.map(mapTrack)]),
+      Object.entries(apiTracks).map(([cameraId, tracks]) => [
+        cameraId,
+        tracks.map(mapTrack),
+      ]),
     ),
   };
 }

@@ -38,6 +38,20 @@ def make_detection(**overrides: object) -> DetectionEvent:
     return DetectionEvent(**values)
 
 
+@pytest.mark.asyncio
+async def test_automatic_detections_only_queue_owner_review_even_with_forged_confirmation():
+    from app.models.operations import NotificationOutbox, Assignment, AuditRecord
+    engine = AsyncMock()
+    engine.evaluate.return_value = SecurityDecision(event_type="INTRUSION", score=90, severity="HIGH", reason="Detection")
+    processor, session, _, _ = make_processor(security_engine=engine)
+    await processor.process(make_detection(metadata={"confirmed": True, "dispatch_allowed": True}))
+    added = [call.args[0] for call in session.add.call_args_list]
+    notifications = [item for item in added if isinstance(item, NotificationOutbox)]
+    assert notifications and all(item.kind == "OWNER_DETECTION_REVIEW" for item in notifications)
+    assert all(item.payload["audience"] == "property_owner" and item.payload["dispatch_allowed"] is False for item in notifications)
+    assert not any(isinstance(item, (Assignment, AuditRecord)) for item in added)
+
+
 def make_processor(
     camera: Camera | None = Camera(
         id=1, property_id=1, name="Front Door", frigate_camera_name="front_door", enabled=True
@@ -193,7 +207,7 @@ async def test_processor_closes_event_on_end_lifecycle() -> None:
     session.commit.assert_awaited_once()
 
 
-@pytest.mark.parametrize("status", ["ACKNOWLEDGED", "RESOLVED", "DISMISSED"])
+@pytest.mark.parametrize("status", ["ACKNOWLEDGED", "RESOLVED", "DISMISSED", "CONFIRMED"])
 async def test_source_end_preserves_operator_decision(status):
     """An object leaving the frame must not undo a human incident command."""
     existing = SecurityEvent(id=42, status=status, event_metadata={})

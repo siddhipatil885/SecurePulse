@@ -1,5 +1,6 @@
 import axios, { type AxiosInstance } from 'axios';
 import { z } from 'zod';
+import { reportResultSchema, type ReportInput } from './types';
 import { cameraSchema, eventPageSchema, eventSchema, profileSchema, summarySchema, tokenSchema } from './types';
 
 export class ApiError extends Error {
@@ -25,12 +26,12 @@ export function normalizeError(error: unknown): ApiError {
 }
 export function createApi(baseUrl: string | null, getToken: () => string | null, onUnauthorized: (token: string) => void, transport?: AxiosInstance) {
   const http = transport ?? axios.create({ baseURL: baseUrl ? baseUrl + '/api/v1/' : undefined, timeout: 15_000, headers: { Accept: 'application/json' } });
-  async function request<T>(path: string, schema: z.ZodType<T>, options: { body?: unknown; token?: string; public?: boolean; signal?: AbortSignal; params?: Record<string, number> } = {}): Promise<T> {
+  async function request<T>(path: string, schema: z.ZodType<T>, options: { body?: unknown; token?: string; public?: boolean; signal?: AbortSignal; params?: Record<string, number>; sdp?: boolean } = {}): Promise<T> {
     if (!baseUrl) throw new ApiError('Configure EXPO_PUBLIC_SERVER_URL with your LAN or deployed server URL.', undefined, 'CONFIG');
     const token = options.public ? null : options.token ?? getToken();
     if (!options.public && !token) throw new ApiError('Please sign in to continue.', 401);
     try {
-      const response = await http.request({ url: path, method: options.body === undefined ? 'GET' : 'POST', data: options.body, signal: options.signal, params: options.params, headers: token ? { Authorization: 'Bearer ' + token } : undefined });
+      const response = await http.request({ url: path, method: options.body === undefined ? 'GET' : 'POST', data: options.body, signal: options.signal, params: options.params, responseType: options.sdp ? 'text' : undefined, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(options.sdp ? { 'Content-Type': 'application/sdp', Accept: 'application/sdp' } : {}) } });
       return schema.parse(response.data);
     } catch (error) {
       if (axios.isCancel(error)) throw error;
@@ -48,6 +49,14 @@ export function createApi(baseUrl: string | null, getToken: () => string | null,
     events: (property: number, page = 1, signal?: AbortSignal) => request('reporter/events', eventPageSchema, { params: { property_id: property, page, page_size: 20 }, signal }),
     event: (property: number, id: number, signal?: AbortSignal) => request('reporter/events/' + id, eventSchema, { params: { property_id: property }, signal }),
     summary: (property: number, signal?: AbortSignal) => request('reporter/summary', summarySchema, { params: { property_id: property }, signal }),
+    webrtc: (property: number, id: number, offer: string, signal?: AbortSignal) => request(`reporter/cameras/${id}/webrtc`, z.string().startsWith('v=0'), { body: offer, params: { property_id: property }, signal, sdp: true }),
+    falseAlarm: (property: number, id: number, requestId: string) => request(`reporter/events/${id}/false-alarm`, eventSchema, { body: { request_id: requestId }, params: { property_id: property } }),
+    report: (property: number, body: ReportInput) => request('reporter/incidents', reportResultSchema, { body, params: { property_id: property } }),
+    mediaSource: (property: number, id: number, kind: 'snapshot' | 'clip') => {
+      const token = getToken();
+      if (!baseUrl || !token) throw new ApiError('Please sign in to view recorded media.', 401);
+      return { uri: `${baseUrl}/api/v1/reporter/events/${id}/media/${kind}?property_id=${property}`, headers: { Authorization: 'Bearer ' + token } };
+    },
   };
 }
 export type Api = ReturnType<typeof createApi>;

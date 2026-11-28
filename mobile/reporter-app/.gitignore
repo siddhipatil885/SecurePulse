@@ -1,6 +1,7 @@
 node_modules/
 .expo/
 dist/
+.phase3-export/
 web-build/
 .env
 .env.local

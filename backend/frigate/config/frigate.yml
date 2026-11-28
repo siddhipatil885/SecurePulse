@@ -6,12 +6,10 @@ mqtt:
   client_id: frigate
 
 go2rtc:
-  webrtc:
-    candidates:
-      - ${FRIGATE_WEBRTC_CANDIDATE:-127.0.0.1:8555}
+  # v0.13 injects FRIGATE_GO2RTC_WEBRTC_CANDIDATE_INTERNAL when candidates
+  # are omitted. Stream substitutions use Frigate's FRIGATE_ syntax.
   streams:
-    front_door: ${RTSP_STREAM_URL:-rtsp://rtsp-sim:8554/live}
-    laptop_camera: ${RTSP_STREAM_URL:-rtsp://rtsp-sim:8554/live}
+    front_door: "{FRIGATE_RTSP_STREAM_URL}"
 
 detectors:
   cpu1:
@@ -19,13 +17,13 @@ detectors:
     num_threads: 3
 
 database:
-  path: /config/frigate.db
+  path: /db/frigate.db
 
 detect:
   enabled: true
   width: 1280
   height: 720
-  fps: ${DETECT_FPS:-5}
+  fps: 5
 
 objects:
   track:
@@ -50,7 +48,7 @@ cameras:
       enabled: true
       width: 1280
       height: 720
-      fps: ${DETECT_FPS:-5}
+      fps: 5
     objects:
       track:
         - person
@@ -71,5 +69,3 @@ cameras:
       crop: false
       retain:
         default: 14
-
-version: 0.13

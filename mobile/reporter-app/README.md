@@ -1,12 +1,14 @@
-# SecurePulse Reporter — Phase 2
+# SecurePulse Reporter — Phase 3
 
 Native Expo SDK 53 / React Native / TypeScript app in this directory. Install and run commands here, not at the repository root.
+
+Phase 3 adds live-camera integration, event evidence, and audited owner verification. Start with [PHASE3_SETUP.md](PHASE3_SETUP.md) for native builds, camera networking, endpoint contracts, and device acceptance checks. See [PHASE3_REPORT.md](PHASE3_REPORT.md) for test results and remaining limitations, and [PHASE3_AUDIT.md](PHASE3_AUDIT.md) for the infrastructure audit. Physical-device playback is not yet validated.
 
 ## Mobile setup
 
 1. Use Node 20.19+ and run `npm ci`.
 2. Copy `.env.example` to `.env` and set `EXPO_PUBLIC_SERVER_URL` to the existing FastAPI server's LAN address or deployed HTTPS URL. Include any reverse-proxy prefix, but not `/api/v1`.
-3. Run `npm start`, then open an SDK 53-compatible Expo Go installation or development build. Use `npm run android` / `npm run ios` for an available emulator/simulator.
+3. Build a native development client with `npx expo run:android --device`, or `npx expo run:ios --device` on macOS, then use `npx expo start --dev-client`. Expo Go does not include WebRTC. See the Phase 3 setup guide for toolchain and network requirements.
 4. Sign in with an administrator-provisioned account after completing the backend setup below.
 
 There is no default server and loopback addresses are rejected. On a physical device, use the machine's actual LAN IP; both devices must be able to reach it. Android emulator users can use `http://10.0.2.2:8000`. A Metro tunnel does not tunnel FastAPI. Restart Metro after changing environment variables.
@@ -17,7 +19,7 @@ Never include JWT signing secrets, passwords, Frigate credentials, or access tok
 
 ## Backend setup (existing backend and database)
 
-The audit found JWT validation and surveillance read APIs, but no account issuance or property authorization. The authorized extension adds four tables to the same database: `reporter_users`, `properties`, `property_memberships`, and `property_cameras`. Detection tables and ingestion are unchanged.
+The existing backend provides reporter credentials, properties, memberships, and camera tenancy in the same database. Phase 3 reuses those records and the existing incident/audit/history models. It adds no database migration.
 
 From `backend/`, with its existing virtual environment activated:
 
@@ -26,23 +28,23 @@ python -m pip install -r requirements.txt
 python -m alembic upgrade head
 ```
 
-The migration is `0005_reporter_access`. No production migration or account provisioning was performed during implementation. Apply it to your configured PostgreSQL database before using the new APIs. Review/back up existing data according to your normal deployment process.
+The current repository migration head is `0010_reporter_credentials`. No production migration or account provisioning was performed during implementation. Review/back up existing data and apply any outstanding migrations according to your normal deployment process.
 
 Configure the backend's existing `AUTH_ENABLED=true`, a strong `JWT_SECRET` of at least 32 characters, and optionally `JWT_ISSUER`. Reporter sign-in refuses to operate in anonymous development mode. Enabling authentication also requires the existing dashboard to send its normal read-scoped operator token; reporter credentials intentionally cannot access those global APIs.
 
 Provision a real account using the local administrator command (replace values):
 
 ```sh
-python -m app.provision_reporter --email owner@your-domain.example --name "Property owner" --role owner --property-name "Your property" --camera-id 1
+python -m app.provision_reporter --email owner@your-domain.example --name "Property owner" --role owner --property-id 1 --camera-id 1
 ```
 
-The password is requested interactively with confirmation (12–128 characters). Repeat `--camera-id` for multiple existing cameras. The command prints the new property ID. To give another user access to the same property:
+The password is requested interactively with confirmation (12–128 characters). Use the camera's existing property ID; the command does not reassign cameras. Repeat `--camera-id` for multiple cameras in that property. To give another user access to the same property:
 
 ```sh
 python -m app.provision_reporter --email reporter@your-domain.example --name "Reporter" --role reporter --property-id 1
 ```
 
-Existing accounts are never overwritten, camera assignments to other properties are rejected, and the transaction rolls back on failure. A camera belongs to at most one property. Unassigned cameras are excluded from reporter reads. Owner and reporter membership both permit reviewing their property's data; no incident mutation or dispatch permission exists.
+Existing accounts are never overwritten, camera assignments to other properties are rejected, and the transaction rolls back on failure. Owner and reporter membership both permit reviewing their property's data. Only owners can dismiss detections or explicitly confirm incidents. These operations do not dispatch marshals.
 
 ## API contract
 
@@ -58,6 +60,10 @@ All paths below are relative to `/api/v1`.
 | GET `/reporter/events` | Property-scoped paginated security events; `page` and `page_size` |
 | GET `/reporter/events/{id}` | Direct event access checked against the property |
 | GET `/reporter/summary` | Property-scoped camera/event counts and ACTIVE operator alert count |
+| POST `/reporter/cameras/{id}/webrtc` | Authorized SDP negotiation through existing go2rtc |
+| GET `/reporter/events/{id}/media/{snapshot,clip}` | Exact event evidence with bearer authorization |
+| POST `/reporter/events/{id}/false-alarm` | Owner-only audited dismissal; original record retained |
+| POST `/reporter/incidents` | Owner-only explicit confirmation/report; returns incident ID and status |
 
 Every `/reporter/*` request requires `property_id` and an authenticated membership. Tokens carry `reporter:read`, not the legacy global `read` scope. The existing validator checks JWT signatures, expiration, and issuer; reporter dependencies also check enabled status and the server-side token version. No profile or ownership claim is trusted merely because it was decoded on the phone. Legacy global REST/media/track/WebSocket routes reject reporter tokens.
 
@@ -70,11 +76,11 @@ Passwords use salted scrypt hashes. Five failed attempts lock an account for 15 
 - TanStack Query caches only in memory for five minutes, treats data as stale after 30 seconds, and refetches on foreground/reconnection. Cache keys include user and property; logout cancels requests and clears private data.
 - Offline startup cannot unlock saved data before the server validates the session. A saved token can be retried through “Restore saved session.”
 - Home uses actual property names and server counts. ACTIVE operator alerts are distinct from confirmed incidents. Camera `enabled` does not mean connected.
-- Connection health, property security status and confirmed incident counts remain unavailable because no authoritative backend source exists.
+- Camera health is observed from Frigate stats; unavailable/stale telemetry is unknown. Confirmed incident counts come from persisted server state. General property security status remains unknown.
 - Alerts display recorded event type, camera, timestamp, severity and status. List pagination and details use real responses.
-- False Alarm and incident submission are explicitly unavailable. Opening Report Incident never sends a mutation.
+- False Alarm requires explicit confirmation. Incident submission requires a category, description, location, and explicit confirmation. UI state changes use server results; request UUIDs protect identical retries.
 - Notification preferences are saved locally per user. No push registration or notification delivery is implemented.
-- No media streams, simulated events, mock production data, Frigate credentials, or marshal dispatch code are included.
+- Live viewing requires a native WebRTC build and reachable ICE candidates. Exact event snapshots/clips use authenticated backend proxies. No simulated production events, public Frigate credentials, or marshal dispatch code are included. See the Phase 3 guide for established-peer revocation limits.
 
 ## Checks
 
@@ -94,4 +100,4 @@ python -m pytest -q
 
 The API tests use an isolated in-memory SQLite database with actual SQL queries and test-only accounts. Production remains PostgreSQL. The native navigation tests exercise the actual Expo Router layouts with screen/auth fixtures. They do not substitute for testing SecureStore, keyboard behavior, LAN access, and UI rendering on physical iOS/Android devices.
 
-See [PHASE2_REPORT.md](PHASE2_REPORT.md) for completed validation and outstanding deployment tasks.
+See [PHASE3_REPORT.md](PHASE3_REPORT.md) for current validation and deployment tasks. [PHASE2_REPORT.md](PHASE2_REPORT.md) records the preserved Phase 2 baseline.

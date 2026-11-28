@@ -3,6 +3,18 @@ import axios, { AxiosError, AxiosHeaders, type AxiosResponse } from 'axios';
 import { createApi, normalizeError } from '../src/api/client';
 import { parseServerUrl } from '../src/config';
 describe('API contract', () => {
+  it('accepts observed camera states and scopes signaling and media without URL tokens', async () => {
+    const http = axios.create(); const request = vi.spyOn(http, 'request');
+    const api = createApi('https://server.test', () => 'current', vi.fn(), http);
+    request.mockResolvedValue({ data: [{ id: 1, property_id: 42, name: 'Gate', location: null, enabled: true, connection_status: 'offline', status_observed_at: '2026-10-25T00:00:00Z' }] });
+    expect((await api.cameras(42))[0]?.connection_status).toBe('offline');
+    request.mockResolvedValue({ data: 'v=0\r\nanswer' });
+    await api.webrtc(42, 1, 'v=0\r\noffer');
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ url: 'reporter/cameras/1/webrtc', method: 'POST', params: { property_id: 42 }, headers: { Authorization: 'Bearer current', 'Content-Type': 'application/sdp', Accept: 'application/sdp' } }));
+    const source = api.mediaSource(42, 9, 'clip');
+    expect(source.uri).toBe('https://server.test/api/v1/reporter/events/9/media/clip?property_id=42');
+    expect(source.headers.Authorization).toBe('Bearer current'); expect(source.uri).not.toContain('current');
+  });
   it('requires an explicit LAN or deployment URL without embedded credentials', () => {
     for (const url of [undefined, '', 'http://localhost:8000', 'http://127.0.0.1:8000', 'https://u:p@server.test', 'file:///tmp/file', 'https://server.test?token=secret']) expect(parseServerUrl(url)).toBeNull();
     expect(parseServerUrl('http://192.168.1.100:8000/')).toBe('http://192.168.1.100:8000');

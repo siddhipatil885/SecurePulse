@@ -25,7 +25,7 @@ export function HomeScreen() {
       <InfoCard label="Registered cameras" value={String(summary.data.camera_count)} detail="Registration does not verify a live connection." />
       <InfoCard label="Connected cameras" value={summary.data.connected_camera_count === null ? 'Unavailable' : String(summary.data.connected_camera_count)} />
       <InfoCard label="Active alerts" value={String(summary.data.active_alert_count)} detail="Operator alerts recorded by the backend." />
-      <InfoCard label="Confirmed incidents" value={summary.data.active_incident_count === null ? 'Unavailable' : String(summary.data.active_incident_count)} detail="Incident confirmation is not available yet." />
+      <InfoCard label="Confirmed incidents" value={summary.data.active_incident_count === null ? 'Unavailable' : String(summary.data.active_incident_count)} detail="Incidents explicitly confirmed by an owner." />
     </>}
     <Text style={ui.heading}>Recent security alerts</Text>
     <QueryState query={events} empty={!recent.length} />

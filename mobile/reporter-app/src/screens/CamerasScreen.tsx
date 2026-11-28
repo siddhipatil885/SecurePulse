@@ -15,7 +15,8 @@ export function CamerasScreen() {
     {!cameras.isError && cameras.data?.map(camera => <View key={camera.id} style={ui.card}>
       <Text style={ui.heading}>{camera.name}</Text>
       <Notice>{camera.location ?? 'No location provided'}</Notice>
-      <Notice>{camera.enabled ? 'Enabled' : 'Disabled'} · Connection unverified</Notice>
+      <Notice>{camera.enabled ? 'Enabled' : 'Disabled'} · {camera.connection_status}</Notice>
+      {camera.status_observed_at && <Notice>Observed {new Date(camera.status_observed_at).toLocaleTimeString()}</Notice>}
       <PrimaryButton variant="secondary" label="Camera details" onPress={() => router.push({ pathname: '/cameras/[id]', params: { id: camera.id } })} />
     </View>)}
   </Screen>;

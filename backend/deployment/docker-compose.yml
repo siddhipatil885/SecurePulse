@@ -8,7 +8,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-securepulse}
       POSTGRES_DB: ${POSTGRES_DB:-securepulse}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -22,7 +22,7 @@ services:
     container_name: securepulse-mqtt
     restart: unless-stopped
     ports:
-      - "${MQTT_PORT:-1883}:1883"
+      - "127.0.0.1:${MQTT_PORT:-1883}:1883"
     volumes:
       - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - mosquitto_data:/mosquitto/data
@@ -34,21 +34,21 @@ services:
     restart: unless-stopped
     shm_size: "256mb"
     ports:
-      - "${FRIGATE_PORT:-5000}:5000"
+      - "127.0.0.1:${FRIGATE_PORT:-5000}:5000"
       - "${FRIGATE_WEBRTC_PORT:-8556}:8555/tcp" # WebRTC
       - "${FRIGATE_WEBRTC_PORT:-8556}:8555/udp" # WebRTC
     volumes:
       - /etc/localtime:/etc/localtime:ro
-      - ../frigate/config/frigate.yml:/config/frigate.yml
+      - ../frigate/config/frigate.yml:/config/config.yml:ro
+      - frigate_data:/db
       - ../frigate/media:/media/frigate
       - type: tmpfs
         target: /tmp/cache
         tmpfs:
           size: 100000000
     environment:
-      - FRIGATE_RTSP_PASSWORD=${FRIGATE_RTSP_PASSWORD:-secret}
-      - RTSP_STREAM_URL=${RTSP_STREAM_URL:-rtsp://rtsp-sim:8554/live}
-      - FRIGATE_WEBRTC_CANDIDATE=${FRIGATE_WEBRTC_CANDIDATE:-127.0.0.1:8556}
+      - FRIGATE_RTSP_STREAM_URL=${RTSP_STREAM_URL:-rtsp://rtsp-sim:8554/live}
+      - FRIGATE_GO2RTC_WEBRTC_CANDIDATE_INTERNAL=${FRIGATE_WEBRTC_CANDIDATE:-127.0.0.1:8556}
       - TZ=${TZ:-UTC}
     depends_on:
       - mqtt
@@ -66,11 +66,11 @@ services:
       MQTT_PORT: 1883
       FRIGATE_MQTT_TOPIC: frigate/events
       SECURITY_ENGINE_FAILURE_MODE: ${SECURITY_ENGINE_FAILURE_MODE:-STORE_UNCLASSIFIED}
-      # The optional external engine is not part of this compose stack. Fail
-      # quickly to the documented unclassified fallback when it is absent.
+      # Local rules run by default. If explicitly disabled, the optional external
+      # engine is not in this stack; fail quickly to unclassified storage.
       SECURITY_ENGINE_TIMEOUT_SECONDS: ${SECURITY_ENGINE_TIMEOUT_SECONDS:-1}
       SECURITY_ENGINE_SUPPORTS_TRACKING: ${SECURITY_ENGINE_SUPPORTS_TRACKING:-false}
-      USE_LOCAL_SECURITY_ENGINE: ${USE_LOCAL_SECURITY_ENGINE:-false}
+      USE_LOCAL_SECURITY_ENGINE: ${USE_LOCAL_SECURITY_ENGINE:-true}
       TRACKING_LOST_TRACK_TIMEOUT_SECONDS: ${TRACKING_LOST_TRACK_TIMEOUT_SECONDS:-3}
       TRACKING_MINIMUM_DETECTION_CONFIDENCE: ${TRACKING_MINIMUM_DETECTION_CONFIDENCE:-0.5}
       AUTH_ENABLED: ${AUTH_ENABLED:-false}
@@ -89,7 +89,32 @@ services:
       timeout: 5s
       retries: 10
 
-  # Simulated RTSP Stream for local offline development & testing
+  dispatch-worker:
+    build:
+      context: ..
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.dispatch"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-securepulse}:${POSTGRES_PASSWORD:-securepulse}@postgres:5432/${POSTGRES_DB:-securepulse}
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  notification-worker:
+    profiles: [notifications]
+    build:
+      context: ..
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.notifications"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-securepulse}:${POSTGRES_PASSWORD:-securepulse}@postgres:5432/${POSTGRES_DB:-securepulse}
+      NOTIFICATION_WEBHOOK_URL: ${NOTIFICATION_WEBHOOK_URL:-}
+      NOTIFICATION_WEBHOOK_TOKEN: ${NOTIFICATION_WEBHOOK_TOKEN:-}
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  # RTSP relay; publish a camera/sample to /live before expecting frames.
   rtsp-sim:
     image: bluenviron/mediamtx:latest
     container_name: securepulse-rtsp-sim
@@ -101,3 +126,4 @@ volumes:
   postgres_data:
   mosquitto_data:
   mosquitto_log:
+  frigate_data:

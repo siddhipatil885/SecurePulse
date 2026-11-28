@@ -29,6 +29,7 @@ class EventService:
         camera_id: int | None = None,
         event_type: str | None = None,
         severity: str | None = None,
+        active_alerts: bool = False,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         page: int = 1,
@@ -47,6 +48,8 @@ class EventService:
             "end_time": end_time,
             "property_ids": property_ids,
         }
+        if active_alerts:
+            filters["active_alerts"] = True
         total = await self.repository.count(**filters)
         events = await self.repository.list(
             **filters, limit=page_size, offset=(page - 1) * page_size

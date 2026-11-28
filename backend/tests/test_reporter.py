@@ -3,11 +3,14 @@ from datetime import datetime, timedelta, timezone
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
+from contextlib import asynccontextmanager
+from uuid import uuid4
 
 import jwt
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+import httpx
 from sqlalchemy import delete, update
 from sqlalchemy import create_engine, inspect, select
 from alembic.migration import MigrationContext
@@ -17,6 +20,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.core.auth import get_websocket_principal
 from app.core.config import Settings
 from app.core.dependencies import get_session
+from app.core.dependencies import get_mutation_rate_limiter
+from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.exceptions import ApplicationError
 from app.core.reporter_auth import hash_password
 from app.database.base import Base
@@ -27,8 +32,17 @@ SECRET = "reporter-test-only-secret-with-32-characters"
 PASSWORD = "isolated-test-password"
 
 
+def upstream(handler):
+    @asynccontextmanager
+    async def client():
+        async with AsyncClient(base_url="http://private-frigate", transport=httpx.MockTransport(handler)) as value:
+            yield value
+    return client
+
+
 @pytest_asyncio.fixture
 async def fixture(monkeypatch):
+    monkeypatch.setattr("app.services.reporter_media.frigate_client", upstream(lambda request: httpx.Response(200, json={"cameras": {}})))
     settings = Settings(auth_enabled=True, jwt_secret=SECRET, jwt_issuer="securepulse-tests")
     monkeypatch.setattr("app.core.auth.get_settings", lambda: settings)
     monkeypatch.setattr("app.core.reporter_auth.get_settings", lambda: settings)
@@ -57,6 +71,8 @@ async def fixture(monkeypatch):
         async with factory() as session:
             yield session
     app.dependency_overrides[get_session] = override_session
+    limiter = SlidingWindowRateLimiter(100)
+    app.dependency_overrides[get_mutation_rate_limiter] = lambda: limiter
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client, factory, settings
     app.dependency_overrides.clear()
@@ -90,7 +106,7 @@ async def test_login_profile_scoped_reads_and_redaction(fixture):
     assert (await client.get("/api/v1/reporter/events?property_id=1&page=2", headers=headers)).json()["items"] == []
     summary = (await client.get("/api/v1/reporter/summary?property_id=1", headers=headers)).json()
     assert summary == {"camera_count": 1, "event_count": 1, "active_alert_count": 1,
-                       "connected_camera_count": None, "active_incident_count": None, "security_status": "unknown"}
+                       "connected_camera_count": None, "active_incident_count": 0, "security_status": "unknown"}
 
 
 @pytest.mark.asyncio
@@ -207,3 +223,169 @@ async def test_provisioning_is_atomic_and_does_not_reassign_cameras(fixture, mon
     assert [camera["id"] for camera in cameras.json()] == [2, 3]
     with pytest.raises(ValueError, match="already exists"):
         await provision(args, PASSWORD)
+
+
+@pytest.mark.asyncio
+async def test_camera_health_uses_upstream_observations_and_handles_failure(fixture, monkeypatch):
+    client, factory, _ = fixture
+    headers = {"Authorization": "Bearer " + await sign_in(client)}
+    for fps, expected in [(8.0, "online"), (0, "offline"), (None, "unknown")]:
+        monkeypatch.setattr("app.services.reporter_media.frigate_client", upstream(
+            lambda request: httpx.Response(200, json={"cameras": {"private_1": {"camera_fps": fps}}})))
+        response = await client.get("/api/v1/reporter/cameras?property_id=1", headers=headers)
+        assert response.status_code == 200
+        assert response.json()[0]["connection_status"] == expected
+        assert bool(response.json()[0]["status_observed_at"]) == (fps is not None)
+        assert "private_1" not in response.text
+    for updated in [0, "invalid", datetime.now(timezone.utc).timestamp() + 3600]:
+        # A reachable stats endpoint must not turn stale telemetry into "online".
+        monkeypatch.setattr("app.services.reporter_media.frigate_client", upstream(
+            lambda request: httpx.Response(200, json={"cameras": {"private_1": {"camera_fps": 8}}, "service": {"last_updated": updated}})))
+        result = (await client.get("/api/v1/reporter/cameras/1?property_id=1", headers=headers)).json()
+        assert result["connection_status"] == "unknown" and result["status_observed_at"] is None
+    monkeypatch.setattr("app.services.reporter_media.frigate_client", upstream(lambda request: httpx.Response(503)))
+    assert (await client.get("/api/v1/reporter/cameras/1?property_id=1", headers=headers)).json()["connection_status"] == "unknown"
+    async with factory() as session:
+        await session.execute(update(Camera).where(Camera.id == 1).values(enabled=False))
+        await session.commit()
+    assert (await client.get("/api/v1/reporter/cameras/1?property_id=1", headers=headers)).json()["connection_status"] == "disabled"
+
+
+@pytest.mark.asyncio
+async def test_reporter_signaling_is_scoped_and_revocation_blocks_it(fixture, monkeypatch):
+    from unittest.mock import AsyncMock
+    client, factory, _ = fixture
+    headers = {"Authorization": "Bearer " + await sign_in(client), "Content-Type": "application/sdp"}
+    proxy = AsyncMock(return_value=httpx.Response(200))
+    from fastapi import Response
+    proxy.return_value = Response("v=0\r\nanswer", media_type="application/sdp")
+    monkeypatch.setattr("app.api.reporter.proxy_webrtc", proxy)
+    assert (await client.post("/api/v1/reporter/cameras/1/webrtc?property_id=1", headers=headers, content="v=0")).status_code == 200
+    assert proxy.call_args.args[0].id == 1
+    proxy.reset_mock()
+    for camera_id, property_id, expected in [(2, 1, 404), (2, 2, 403)]:
+        assert (await client.post(f"/api/v1/reporter/cameras/{camera_id}/webrtc?property_id={property_id}", headers=headers, content="v=0")).status_code == expected
+    assert (await client.post("/api/v1/reporter/cameras/1/webrtc?property_id=1", content="v=0")).status_code == 401
+    async with factory() as session:
+        await session.execute(update(PropertyMembership).where(PropertyMembership.user_id == 1).values(active=False))
+        await session.commit()
+    assert (await client.post("/api/v1/reporter/cameras/1/webrtc?property_id=1", headers=headers, content="v=0")).status_code == 403
+    proxy.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reporter_rejects_disabled_or_invalid_signaling_before_upstream(fixture):
+    client, factory, _ = fixture
+    headers = {"Authorization": "Bearer " + await sign_in(client), "Content-Type": "application/sdp"}
+    path = "/api/v1/reporter/cameras/1/webrtc?property_id=1"
+    assert (await client.post(path, headers=headers, content=b"x" * 256001)).status_code == 400
+    assert (await client.post(path, headers=headers, content=b"")).status_code == 400
+    assert (await client.post(path, headers=headers | {"Content-Type": "application/json"}, json={})).status_code == 415
+    async with factory() as session:
+        await session.execute(update(Camera).where(Camera.id == 1).values(enabled=False))
+        await session.commit()
+    assert (await client.post(path, headers=headers, content="v=0")).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_media_is_event_specific_scoped_and_supports_ranges(fixture, monkeypatch):
+    client, factory, _ = fixture
+    async with factory() as session:
+        await session.execute(update(SecurityEvent).where(SecurityEvent.id == 1).values(frigate_event_id="123.abc", event_metadata={"has_snapshot": True, "has_clip": True}))
+        await session.commit()
+    seen = []
+    def handler(request):
+        seen.append(request)
+        if request.url.path.endswith("snapshot.jpg"):
+            return httpx.Response(200, content=b"jpeg", headers={"content-type": "image/jpeg"})
+        return httpx.Response(206, content=b"clip", headers={"content-type": "video/mp4", "content-range": "bytes 0-3/4", "accept-ranges": "bytes"})
+    monkeypatch.setattr("app.services.reporter_media.frigate_client", upstream(handler))
+    headers = {"Authorization": "Bearer " + await sign_in(client)}
+    detail = (await client.get("/api/v1/reporter/events/1?property_id=1", headers=headers)).json()
+    assert detail["camera_name"] == "Camera 1" and detail["property_name"] == "First property"
+    assert detail["has_snapshot"] and detail["has_clip"]
+    response = await client.get("/api/v1/reporter/events/1/media/snapshot?property_id=1", headers=headers)
+    assert response.content == b"jpeg" and response.headers["cache-control"] == "no-store"
+    assert seen[-1].url.path == "/api/events/123.abc/snapshot.jpg"
+    response = await client.get("/api/v1/reporter/events/1/media/clip?property_id=1", headers=headers | {"Range": "bytes=0-3"})
+    assert response.status_code == 206 and response.content == b"clip"
+    assert seen[-1].headers["range"] == "bytes=0-3"
+    before = len(seen)
+    assert (await client.get("/api/v1/reporter/events/2/media/snapshot?property_id=1", headers=headers)).status_code == 404
+    assert (await client.get("/api/v1/reporter/events/1/media/clip?property_id=1", headers=headers | {"Range": "bytes=0-1,2-3"})).status_code == 416
+    assert len(seen) == before
+    monkeypatch.setattr("app.services.reporter_media.frigate_client", upstream(lambda request: httpx.Response(404)))
+    assert (await client.get("/api/v1/reporter/events/1/media/snapshot?property_id=1", headers=headers)).status_code == 404
+    for upstream_headers, expected in [({"content-type": "text/html"}, 502), ({"content-type": "image/jpeg", "content-length": str(9 * 1024 * 1024)}, 413)]:
+        monkeypatch.setattr("app.services.reporter_media.frigate_client", upstream(lambda request: httpx.Response(200, content=b"invalid", headers=upstream_headers)))
+        assert (await client.get("/api/v1/reporter/events/1/media/snapshot?property_id=1", headers=headers)).status_code == expected
+
+
+def report_body(**changes):
+    return {"request_id": str(uuid4()), "event_id": 1, "camera_id": 1, "category": "intrusion",
+            "description": "A person entered the locked entrance", "location": "Front entrance", "confirmed": True} | changes
+
+
+@pytest.mark.asyncio
+async def test_false_alarm_is_audited_idempotent_and_never_dispatches(fixture):
+    from app.models.operations import AuditRecord, IncidentStatusHistory, Assignment, NotificationOutbox
+    from app.services.reporter_commands import require_dispatch_confirmation
+    client, factory, _ = fixture
+    headers = {"Authorization": "Bearer " + await sign_in(client)}
+    body = {"request_id": str(uuid4())}
+    for _ in range(2):
+        result = await client.post("/api/v1/reporter/events/1/false-alarm?property_id=1", headers=headers, json=body)
+        assert result.status_code == 200, result.text
+        assert result.json()["status"] == "DISMISSED" and result.json()["verified_at"]
+    async with factory() as session:
+        event = await session.get(SecurityEvent, 1)
+        assert event.event_type == "PERSON_DETECTED"
+        assert len((await session.scalars(select(IncidentStatusHistory))).all()) == 1
+        audit = await session.scalar(select(AuditRecord).where(AuditRecord.action == "DETECTION_DISMISSED_BY_OWNER"))
+        assert audit.actor_subject == "reporter:1" and audit.occurred_at
+        assert (await session.get(Alert, 1)).status == "DISMISSED"
+        assert not (await session.scalars(select(Assignment))).all()
+        assert not (await session.scalars(select(NotificationOutbox))).all()
+        with pytest.raises(ApplicationError, match="owner-confirmed"):
+            await require_dispatch_confirmation(session, event)
+    assert (await client.post("/api/v1/reporter/incidents?property_id=1", headers=headers, json=report_body())).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_confirmation_manual_reports_and_permissions(fixture):
+    from app.models.operations import Assignment, NotificationOutbox, AuditRecord
+    from app.services.reporter_commands import require_dispatch_confirmation
+    client, factory, _ = fixture
+    owner = {"Authorization": "Bearer " + await sign_in(client)}
+    reporter = {"Authorization": "Bearer " + await sign_in(client, "reporter@example.test")}
+    assert (await client.post("/api/v1/reporter/events/2/false-alarm?property_id=2", headers=reporter, json={"request_id": str(uuid4())})).status_code == 403
+    assert (await client.post("/api/v1/reporter/incidents?property_id=2", headers=reporter, json=report_body(camera_id=2, event_id=2))).status_code == 403
+    assert (await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=report_body(camera_id=2, event_id=2))).status_code == 404
+    assert (await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=report_body(confirmed=False))).status_code == 422
+    assert (await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=report_body(description="  "))).status_code == 422
+    async with factory() as session:
+        with pytest.raises(ApplicationError):
+            await require_dispatch_confirmation(session, await session.get(SecurityEvent, 1))
+    body = report_body()
+    response = await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["incident_id"] == 1 and response.json()["status"] == "CONFIRMED"
+    retry = await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=body)
+    assert retry.json()["incident_id"] == 1
+    assert (await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=body | {"location": "Other place"})).status_code == 409
+    assert (await client.post("/api/v1/reporter/events/1/false-alarm?property_id=1", headers=owner, json={"request_id": str(uuid4())})).status_code == 409
+    manual = report_body(event_id=None)
+    response = await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=manual)
+    assert response.status_code == 200, response.text
+    manual_id = response.json()["incident_id"]
+    assert manual_id != 1
+    assert (await client.post("/api/v1/reporter/incidents?property_id=1", headers=owner, json=manual)).json()["incident_id"] == manual_id
+    async with factory() as session:
+        original = await session.get(SecurityEvent, 1)
+        assert original.event_type == "PERSON_DETECTED" and original.event_metadata == {"internal": "hidden"}
+        await require_dispatch_confirmation(session, original)
+        assert (await session.get(SecurityEvent, manual_id)).event_type == "MANUAL_REPORT"
+        assert not (await session.scalars(select(Assignment))).all()
+        assert not (await session.scalars(select(NotificationOutbox))).all()
+        audits = (await session.scalars(select(AuditRecord).where(AuditRecord.action == "INCIDENT_CONFIRMED_BY_OWNER"))).all()
+        assert len(audits) == 2 and audits[0].details["location"] == "Front entrance"

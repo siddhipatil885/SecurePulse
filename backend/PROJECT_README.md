@@ -1,5 +1,12 @@
 # SecurePulse
 
+> Current status (2026-11-28): the operator dashboard, explicit owner-confirmed
+> dispatch, responsive responder portal and optional retryable webhook worker
+> are implemented. See [the current implementation review](../docs/status/implementation-2026-11-28.md)
+> and [dispatch runbook](../docs/runbooks/dispatch.md) for validation boundaries
+> and remaining production/device work. Older planned/in-progress labels below
+> describe the original project roadmap.
+
 ### Intelligent Emergency Response & Surveillance Network
 
 > **Real-time AI surveillance, intelligent threat detection, and rapid emergency alerting.**

@@ -4,9 +4,10 @@ import './DataPanels.css';
 
 interface ActiveAlertsProps {
   alerts: SecurityAlert[];
+  onSelect: (id: string) => void;
 }
 
-const ActiveAlerts: React.FC<ActiveAlertsProps> = ({ alerts }) => {
+const ActiveAlerts: React.FC<ActiveAlertsProps> = ({ alerts, onSelect }) => {
   return (
     <div className="data-panel">
       <div className="panel-header">
@@ -20,7 +21,7 @@ const ActiveAlerts: React.FC<ActiveAlertsProps> = ({ alerts }) => {
             {alerts.map(alert => {
               const time = new Date(alert.timestamp).toLocaleTimeString('en-GB');
               return (
-                <div key={alert.id} className="alert-item">
+                <button key={alert.id} className="alert-item" onClick={() => onSelect(alert.id)}>
                   <div className={`alert-severity ${alert.severity}`}>
                     {alert.severity.toUpperCase()}
                   </div>
@@ -31,7 +32,7 @@ const ActiveAlerts: React.FC<ActiveAlertsProps> = ({ alerts }) => {
                       <span className="alert-time">{time}</span>
                     </div>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>

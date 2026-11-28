@@ -2,7 +2,7 @@ export interface Camera {
   id: string;
   name: string;
   frigateCameraName: string;
-  status: 'enabled' | 'disabled';
+  status: "enabled" | "disabled";
   lastSeen: string;
 }
 
@@ -15,16 +15,18 @@ export interface SecurityEvent {
   confidence?: number;
   severity?: string;
   status?: string;
-  metadata?: Record<string, any>;
+  propertyId: number;
+  reason?: string | null;
+  metadata?: Record<string, unknown>;
 }
 
 export interface SecurityAlert {
   id: string;
   cameraId: string;
-  severity: 'critical' | 'warning' | 'info';
+  severity: "critical" | "warning" | "info";
   type: string;
   timestamp: string;
-  status: 'active' | 'acknowledged' | 'resolved';
+  status: "active" | "acknowledged" | "resolved";
 }
 
 export interface BoundingBox {
@@ -37,14 +39,14 @@ export interface BoundingBox {
 export interface PersonTrack {
   trackId: string;
   cameraId: string;
-  objectType: 'person';
+  objectType: "person";
   firstSeen: string;
   lastSeen: string;
   boundingBox: BoundingBox | null;
   confidence: number;
   frameWidth: number;
   frameHeight: number;
-  state: 'ACTIVE' | 'TEMPORARILY_LOST';
+  state: "ACTIVE" | "TEMPORARILY_LOST";
   faceVisible: boolean | null;
 }
 

@@ -2,6 +2,9 @@
 
 Audit date: 2026-10-13 (Asia/Calcutta)
 
+> Historical snapshot: see [the current implementation review](../status/implementation-2026-11-28.md)
+> for the implemented backend, dashboard, reporter and dispatch workflows.
+
 Audited revision: `0e039d6bbe952e43c4f844d31fadb1e3cc3c8f21` on `main`
 
 Scope: all tracked repository files and visible local branches

@@ -80,26 +80,38 @@ async def negotiate_webrtc(
 ) -> Response:
     """Proxy SDP negotiation to Frigate after validating camera access."""
     camera = await service.get(camera_id, property_ids=principal.property_ids)
+    return await proxy_webrtc(camera, request)
+
+
+async def proxy_webrtc(camera, request: Request) -> Response:
+    """Shared transport; callers must authorize the camera before calling."""
     if not camera.enabled:
         raise HTTPException(status_code=409, detail="Camera is disabled")
+    if request.headers.get("content-type", "application/sdp").split(";")[0].strip().lower() != "application/sdp":
+        raise HTTPException(status_code=415, detail="An application/sdp offer is required")
 
-    offer = await request.body()
+    offer = b""
+    async for chunk in request.stream():
+        offer += chunk
+        if len(offer) > 256_000:
+            raise HTTPException(status_code=400, detail="A valid SDP offer is required")
     if not offer or len(offer) > 256_000:
         raise HTTPException(status_code=400, detail="A valid SDP offer is required")
 
     settings = get_settings()
     base_url = settings.go2rtc_url.rstrip("/")
     url = f"{base_url}/api/webrtc"
-    content_type = request.headers.get("content-type", "application/sdp")
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(
                 url,
                 params={"src": camera.frigate_camera_name},
                 content=offer,
-                headers={"Content-Type": content_type},
+                headers={"Content-Type": "application/sdp"},
             )
             response.raise_for_status()
+            if response.headers.get("content-type", "").split(";")[0].strip().lower() != "application/sdp":
+                raise HTTPException(status_code=502, detail="Invalid WebRTC negotiation response")
     except httpx.HTTPStatusError as error:
         raise HTTPException(status_code=502, detail="Frigate WebRTC negotiation failed") from error
     except httpx.HTTPError as error:

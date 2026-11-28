@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.security_event import SecurityEvent
 from app.models.operations import SourceEventReceipt
+from app.models.evidence import Evidence
 
 
 class EventRepository:
@@ -25,6 +26,9 @@ class EventRepository:
         self.session.add(receipt)
         await self.session.flush()
         return receipt
+
+    async def evidence_types(self, event_id: int) -> set[str]:
+        return set((await self.session.scalars(select(Evidence.type).where(Evidence.event_id == event_id))).all())
 
     async def get_receipt(
         self,
@@ -51,9 +55,11 @@ class EventRepository:
         return await self.session.scalar(statement)
 
     async def get_by_frigate_event_id(self, frigate_event_id: str) -> SecurityEvent | None:
+        # Ingestion updates this row. Serialize with owner/operator decisions so
+        # a late source-end update cannot overwrite a human status transition.
         statement = select(SecurityEvent).where(
             SecurityEvent.frigate_event_id == frigate_event_id
-        )
+        ).with_for_update().execution_options(populate_existing=True)
         return await self.session.scalar(statement)
 
     async def get_recent_by_camera_object(
@@ -80,6 +86,7 @@ class EventRepository:
         camera_id: int | None = None,
         event_type: str | None = None,
         severity: str | None = None,
+        active_alerts: bool = False,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         limit: int = 50,
@@ -95,6 +102,9 @@ class EventRepository:
             statement = statement.where(SecurityEvent.event_type == event_type)
         if severity is not None:
             statement = statement.where(SecurityEvent.severity == severity)
+        if active_alerts:
+            statement = statement.where(SecurityEvent.severity.in_(["HIGH", "CRITICAL"]),
+                SecurityEvent.status.not_in(["RESOLVED", "DISMISSED", "CLOSED"]))
         if start_time is not None:
             statement = statement.where(SecurityEvent.timestamp >= start_time)
         if end_time is not None:
@@ -108,6 +118,7 @@ class EventRepository:
         camera_id: int | None = None,
         event_type: str | None = None,
         severity: str | None = None,
+        active_alerts: bool = False,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
         property_ids: frozenset[int] | None = None,
@@ -121,6 +132,9 @@ class EventRepository:
             statement = statement.where(SecurityEvent.event_type == event_type)
         if severity is not None:
             statement = statement.where(SecurityEvent.severity == severity)
+        if active_alerts:
+            statement = statement.where(SecurityEvent.severity.in_(["HIGH", "CRITICAL"]),
+                SecurityEvent.status.not_in(["RESOLVED", "DISMISSED", "CLOSED"]))
         if start_time is not None:
             statement = statement.where(SecurityEvent.timestamp >= start_time)
         if end_time is not None:
