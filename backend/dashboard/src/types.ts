@@ -1,3 +1,16 @@
+export interface CameraHealthDetails {
+  connectionState: string;
+  streamAvailable: boolean;
+  cameraFps: number | null;
+  processFps: number | null;
+  detectionFps: number | null;
+  detectionEnabled: boolean | null;
+  lastSuccessfulFrameAt: string | null;
+  reconnectionAttempts: number;
+  lastDetectionAt: string | null;
+  decodingErrors: number;
+}
+
 export interface Camera {
   id: string;
   name: string;
@@ -5,6 +18,7 @@ export interface Camera {
   status: 'enabled' | 'disabled';
   lastSeen: string;
   healthStatus?: string;
+  healthDetails?: CameraHealthDetails;
 }
 
 export interface SecurityEvent {

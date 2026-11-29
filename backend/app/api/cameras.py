@@ -6,7 +6,9 @@ from app.core.auth import Principal, require_scope
 from app.core.dependencies import get_camera_service
 from app.core.exceptions import ApplicationError
 from app.schemas.camera import (
+    CameraDeleteResponse,
     CameraDiscoveryRequest,
+    CameraReconnectResponse,
     CameraRegisterRequest,
     CameraResponse,
     CameraUpdateRequest,
@@ -83,3 +85,24 @@ async def update_camera(
     service: CameraService = Depends(get_camera_service),
 ) -> CameraResponse:
     return await service.update_camera(camera_id, body, property_ids=principal.property_ids)
+
+
+@router.post("/{camera_id}/reconnect", response_model=CameraReconnectResponse, summary="Reconnect and validate a camera")
+async def reconnect_camera(
+    camera_id: int,
+    principal: Principal = Depends(require_scope("write")),
+    service: CameraService = Depends(get_camera_service),
+) -> CameraReconnectResponse:
+    return await service.reconnect_camera(camera_id, property_ids=principal.property_ids)
+
+
+@router.delete("/{camera_id}", response_model=CameraDeleteResponse, summary="Remove a camera")
+async def delete_camera(
+    camera_id: int,
+    remove_from_frigate: bool = Query(True),
+    principal: Principal = Depends(require_scope("write")),
+    service: CameraService = Depends(get_camera_service),
+) -> CameraDeleteResponse:
+    return await service.remove_camera(
+        camera_id, property_ids=principal.property_ids, remove_from_frigate=remove_from_frigate
+    )
