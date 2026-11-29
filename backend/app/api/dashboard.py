@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from typing import Literal
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,6 +55,15 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"], dependencies=[Depend
 
 
 class PropertyInput(BaseModel):
+    latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def coordinates_together(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Provide both shop coordinates.")
+        return self
+
     name: str = Field(min_length=2, max_length=255)
     address: str = Field(min_length=5, max_length=1000)
 
@@ -121,7 +130,7 @@ async def profile(user: User, session: AsyncSession):
         PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True), Property.active.is_(True),
         PropertyMembership.role.in_(["owner", "dispatcher", "reporter"])).order_by(Property.id))).all()
     return {"id": user.id, "name": user.display_name, "email": user.email,
-            "properties": [{"id": item.id, "name": item.name, "address": item.address, "role": role}
+            "properties": [{"id": item.id, "name": item.name, "address": item.address, "latitude": item.latitude, "longitude": item.longitude, "role": role}
                            for item, role in rows]}
 
 
@@ -147,7 +156,7 @@ async def register(body: Registration, request: Request, response: Response,
         user = User(subject=f"dashboard:{uuid4().hex}", email=body.email, display_name=body.full_name,
                     password_hash=await run_in_threadpool(hash_password, body.password))
     # A new account may create a new property, never claim an existing property.
-    item = Property(slug=uuid4().hex, name=body.name, address=body.address)
+    item = Property(slug=uuid4().hex, name=body.name, address=body.address, latitude=body.latitude, longitude=body.longitude)
     try:
         session.add_all([user, item])
         await session.flush()
@@ -186,7 +195,7 @@ async def logout(response: Response, user: User = Depends(current_user), session
 
 @router.post("/properties", status_code=201)
 async def create_property(body: PropertyInput, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    item = Property(slug=uuid4().hex, name=body.name, address=body.address)
+    item = Property(slug=uuid4().hex, name=body.name, address=body.address, latitude=body.latitude, longitude=body.longitude)
     session.add(item)
     await session.flush()
     session.add(PropertyMembership(user_id=user.id, property_id=item.id, role="owner"))
@@ -203,6 +212,8 @@ async def update_property(property_id: int, body: PropertyInput, user: User = De
         raise ApplicationError("FORBIDDEN", "Only the property owner may edit these details.", 403)
     item = await session.get(Property, property_id)
     item.name, item.address = body.name, body.address
+    if "latitude" in body.model_fields_set or "longitude" in body.model_fields_set:
+        item.latitude, item.longitude = body.latitude, body.longitude
     await session.commit()
     return await profile(user, session)
 

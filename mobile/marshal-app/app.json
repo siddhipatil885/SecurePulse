@@ -26,6 +26,8 @@
       ]
     },
     "plugins": [
+      "expo-status-bar",
+      "expo-video",
       "expo-secure-store",
       [
         "expo-audio",

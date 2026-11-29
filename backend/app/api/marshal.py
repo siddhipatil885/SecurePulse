@@ -100,11 +100,11 @@ async def describe(item: Assignment, session: AsyncSession):
             'offered_at': item.offered_at, 'closed_at': item.closed_at,
             'team_key': item.team_key, 'team_role': item.team_role, 'team': team,
             'incident_type': getattr(incident, 'event_type', getattr(incident, 'incident_type', 'Incident')),
-            'severity': getattr(incident, 'severity', None),
+            'severity': 'CRITICAL' if getattr(incident, 'incident_type', None) == 'SOS' else getattr(incident, 'severity', None),
             'description': getattr(incident, 'description', getattr(incident, 'reason', None)),
             'address': getattr(incident, 'address', None) or property_record.address,
-            'latitude': getattr(incident, 'latitude', None),
-            'longitude': getattr(incident, 'longitude', None),
+            'latitude': getattr(incident, 'latitude', None) if getattr(incident, 'latitude', None) is not None else property_record.latitude,
+            'longitude': getattr(incident, 'longitude', None) if getattr(incident, 'longitude', None) is not None else property_record.longitude,
             'responder_location': responder_location, 'evidence': evidence}
 
 
@@ -423,6 +423,7 @@ class Note(BaseModel):
 
 
 class LocationUpdate(BaseModel):
+    captured_at: datetime | None = None
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
     accuracy_m: float | None = Field(default=None, ge=0, le=100000)
@@ -446,11 +447,18 @@ async def update_location(
         availability = MarshalAvailability(marshal_profile_id=profile.id)
         session.add(availability)
     now = datetime.now(timezone.utc)
+    point_time = body.captured_at or now
+    if point_time.tzinfo is None:
+        point_time = point_time.replace(tzinfo=timezone.utc)
+    point_time = point_time.astimezone(timezone.utc)
+    age = (now - point_time).total_seconds()
+    if age > 30 or age < -5:
+        raise ApplicationError('LOCATION_STALE', 'Send a current GPS fix.', 422)
     last_location = availability.location_updated_at
     if last_location and last_location.tzinfo is None:
         last_location = last_location.replace(tzinfo=timezone.utc)
     if last_location and (
-        now - last_location
+        point_time - last_location
     ).total_seconds() < 4:
         raise ApplicationError('LOCATION_RATE_LIMITED', 'Location updates must be at least four seconds apart.', 429)
     availability.latitude = body.latitude
@@ -458,7 +466,7 @@ async def update_location(
     availability.location_accuracy_m = body.accuracy_m
     availability.location_heading = body.heading
     availability.location_speed_mps = body.speed_mps
-    availability.location_updated_at = now
+    availability.location_updated_at = point_time
     active_assignments = (await session.scalars(select(Assignment).where(
         Assignment.marshal_profile_id == profile.id,
         Assignment.status.in_({'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'}),
@@ -467,7 +475,7 @@ async def update_location(
         session.add(MarshalLocationHistory(
             assignment_id=active_assignment.id, property_id=active_assignment.property_id,
             marshal_profile_id=profile.id, latitude=body.latitude, longitude=body.longitude,
-            accuracy_m=body.accuracy_m, heading=body.heading, speed_mps=body.speed_mps, recorded_at=now,
+            accuracy_m=body.accuracy_m, heading=body.heading, speed_mps=body.speed_mps, recorded_at=point_time,
         ))
     await session.execute(delete(MarshalLocationHistory).where(
         MarshalLocationHistory.marshal_profile_id == profile.id,
@@ -483,10 +491,10 @@ async def update_location(
             'accuracy_m': body.accuracy_m,
             'heading': body.heading,
             'speed_mps': body.speed_mps,
-            'updated_at': now.isoformat(),
+            'updated_at': point_time.isoformat(),
         },
     )
-    return {'assignment_id': assignment_id, 'updated_at': now}
+    return {'assignment_id': assignment_id, 'updated_at': point_time}
 
 
 @router.post('/assignments/{assignment_id}/notes', status_code=201)

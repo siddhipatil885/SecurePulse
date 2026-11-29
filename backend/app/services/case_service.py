@@ -12,7 +12,7 @@ from app.models import (Assignment, AssignmentEvent, AuditRecord, Camera, Eviden
 from app.schemas.case import (CaseCommand, CaseDetail, CaseEvidence, CaseEvidencePage,
     CaseLocation, CasePage, CaseSummary, CaseTimelineItem, CaseTimelinePage)
 from app.schemas.dispatch import OfferView, ResponderLocation
-from app.services.location import distance_metres, estimate_eta_seconds, MIN_MOVING_SPEED_MPS
+from app.services.location import arrival_estimate
 
 ACTIVE_ASSIGNMENTS = ("OFFERED", "ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW")
 TRANSITIONS = {
@@ -52,7 +52,7 @@ class CaseService:
             key=f"{source}:{item.id}", source=source, source_id=item.id, property_id=item.property_id,
             incident_type=item.event_type if camera else item.incident_type,
             status=normalized_status(item.status), source_status=item.status,
-            severity=item.severity if camera else None,
+            severity=item.severity if camera else ("CRITICAL" if item.incident_type == "SOS" else None),
             occurred_at=item.timestamp if camera else item.created_at,
             description=item.reason if camera else item.description,
             camera_id=item.camera_id if camera else None,
@@ -67,20 +67,17 @@ class CaseService:
         summary = self.summary(item, source, assignment)
         destination_latitude = getattr(item, "latitude", None)
         destination_longitude = getattr(item, "longitude", None)
+        shop = await self.session.get(Property, property_id)
+        if destination_latitude is None or destination_longitude is None:
+            destination_latitude, destination_longitude = shop.latitude, shop.longitude
         if assignment and assignment.status in {'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'}:
             availability = await self.session.get(MarshalAvailability, assignment.marshal_profile_id)
             if availability and availability.location_updated_at and availability.latitude is not None and availability.longitude is not None:
                 eta_fields = {}
                 if destination_latitude is not None and destination_longitude is not None:
-                    distance = distance_metres(
-                        availability.latitude, availability.longitude,
-                        destination_latitude, destination_longitude,
-                    )
-                    eta_fields = {
-                        "distance_m": round(distance, 1),
-                        "eta_seconds": estimate_eta_seconds(distance, availability.location_speed_mps),
-                        "eta_source": "gps_speed" if availability.location_speed_mps is not None and availability.location_speed_mps >= MIN_MOVING_SPEED_MPS else "urban_fallback",
-                    }
+                    eta_fields = await arrival_estimate(availability.latitude, availability.longitude,
+                        destination_latitude, destination_longitude, availability.location_speed_mps,
+                        availability.location_updated_at)
                 summary.latest_assignment.responder_location = ResponderLocation(
                     latitude=availability.latitude,
                     longitude=availability.longitude,
@@ -93,7 +90,7 @@ class CaseService:
         if source == "camera":
             camera = await self.session.get(Camera, item.camera_id)
             property = await self.session.get(Property, property_id)
-            location = CaseLocation(address=camera.location or property.address)
+            location = CaseLocation(address=camera.location or property.address, latitude=property.latitude, longitude=property.longitude)
         else:
             location = CaseLocation(address=item.address, latitude=item.latitude,
                 longitude=item.longitude, accuracy_metres=item.location_accuracy)
@@ -118,7 +115,7 @@ class CaseService:
         reports = select(literal("reporter").label("source"), ReporterIncident.id.label("source_id"),
             ReporterIncident.property_id, ReporterIncident.incident_type,
             case((ReporterIncident.status == "RECEIVED", "OPEN"), else_=ReporterIncident.status).label("status"),
-            ReporterIncident.status.label("source_status"), cast(null(), String).label("severity"),
+            ReporterIncident.status.label("source_status"), case((ReporterIncident.incident_type == "SOS", "CRITICAL"), else_=cast(null(), String)).label("severity"),
             ReporterIncident.created_at.label("occurred_at"), ReporterIncident.description,
             cast(null(), Integer).label("camera_id")).where(ReporterIncident.property_id == property_id)
         return union_all(cameras, reports).subquery("case_feed")

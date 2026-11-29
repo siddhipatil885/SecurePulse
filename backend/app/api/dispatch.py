@@ -14,7 +14,7 @@ from app.schemas.dispatch import (AssignmentProgress, AvailabilityUpdate, Broadc
     DispatchRequest, EligibleMarshal, OfferCreate, OfferResponse, OfferView, ReporterDispatchOutcome,
     ResponderLocation, SupervisorReview, TeamOfferCreate)
 from app.services.dispatch_service import DispatchService
-from app.services.location import MIN_MOVING_SPEED_MPS, distance_metres, estimate_eta_seconds
+from app.services.location import arrival_estimate
 
 router = APIRouter(prefix="/dispatch", tags=["dispatch"])
 
@@ -160,15 +160,13 @@ async def current_assignment(property_id: int = Query(ge=1), incident_id: int | 
     destination = await session.get(model, source_id)
     target_lat = getattr(destination, 'latitude', None)
     target_lon = getattr(destination, 'longitude', None)
+    if target_lat is None or target_lon is None:
+        shop = await session.get(Property, property_id)
+        target_lat, target_lon = shop.latitude, shop.longitude
     eta_fields = {}
     if target_lat is not None and target_lon is not None:
-        distance = distance_metres(availability.latitude, availability.longitude, target_lat, target_lon)
-        eta_fields = {
-            'distance_m': round(distance, 1),
-            'eta_seconds': estimate_eta_seconds(distance, availability.location_speed_mps),
-            'eta_source': 'gps_speed' if availability.location_speed_mps is not None
-                and availability.location_speed_mps >= MIN_MOVING_SPEED_MPS else 'urban_fallback',
-        }
+        eta_fields = await arrival_estimate(availability.latitude, availability.longitude,
+            target_lat, target_lon, availability.location_speed_mps, location_time)
     response.responder_location = ResponderLocation(
         latitude=availability.latitude, longitude=availability.longitude,
         accuracy_m=availability.location_accuracy_m, heading=availability.location_heading,

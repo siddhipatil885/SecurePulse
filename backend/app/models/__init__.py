@@ -26,7 +26,10 @@ from app.models.operations import (
     SourceEventReceipt,
 )
 
+from app.models.panic_button import PanicButton
+
 __all__ = [
+    "PanicButton",
     "Alert", "Assignment", "AssignmentEvent", "AuditRecord", "Camera", "CameraHealthObservation", "Evidence",
     "IncidentStatusHistory", "MarshalAvailability", "MarshalLocationHistory", "MarshalEvidence", "MarshalProfile", "MarshalOnboarding", "NotificationAttempt",
     "AssignmentMessage",

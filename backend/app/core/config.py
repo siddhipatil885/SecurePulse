@@ -18,6 +18,8 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    routing_base_url: str = Field(default="", validation_alias="ROUTING_BASE_URL")
+    routing_timeout_seconds: float = Field(default=2.0, gt=0, le=10, validation_alias="ROUTING_TIMEOUT_SECONDS")
     app_name: str = Field(default="EDI-SecurePulse", validation_alias="APP_NAME")
     app_env: Literal["development", "production"] = Field(
         default="development", validation_alias="APP_ENV"

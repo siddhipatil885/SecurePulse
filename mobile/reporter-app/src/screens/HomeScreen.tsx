@@ -1,4 +1,5 @@
 import { Text } from 'react-native';
+import { SOSButton } from '../components/SOSButton';
 import { router } from 'expo-router';
 import { useCameras, useEvents, useSummary } from '../api/queries';
 import { useAuth } from '../auth/AuthProvider';
@@ -16,6 +17,7 @@ export function HomeScreen() {
   return <Screen refreshing={refreshing} onRefresh={refresh}>
     <Text style={ui.title}>Your security overview</Text>
     <PropertyBanner />
+    <SOSButton />
     <Notice>{summary.data?.security_status === 'attention_required' ? 'Active alerts or incident records need review.'
       : summary.data?.security_status === 'camera_issue' ? 'A camera is offline or disabled.'
       : summary.data?.security_status === 'no_active_incidents' ? 'No active incident records. Camera health is currently verified.'

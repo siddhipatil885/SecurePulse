@@ -77,7 +77,7 @@ class ResponderLocation(BaseModel):
     updated_at: datetime
     distance_m: float | None = None
     eta_seconds: int | None = None
-    eta_source: Literal["gps_speed", "urban_fallback"] | None = None
+    eta_source: Literal["road_route", "gps_speed", "urban_fallback"] | None = None
 
     @field_validator('updated_at')
     @classmethod
