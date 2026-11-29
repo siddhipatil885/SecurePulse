@@ -63,8 +63,31 @@ async def latest_snapshot(
     return Response(
         content=response.content,
         media_type=response.headers.get("content-type", "image/jpeg"),
-        headers={"Cache-Control": "no-store"},
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
+
+
+def webrtc_ice_servers() -> list[dict[str, object]]:
+    """Return configured STUN/TURN server definitions for browser/mobile ICE."""
+    settings = get_settings()
+    servers: list[dict[str, object]] = []
+    urls = [item.strip() for item in settings.webrtc_ice_servers.split(",") if item.strip()]
+    for url in urls:
+        entry: dict[str, object] = {"urls": url}
+        if url.startswith(("turn:", "turns:")) and settings.webrtc_turn_username:
+            entry["username"] = settings.webrtc_turn_username
+            entry["credential"] = settings.webrtc_turn_credential
+        servers.append(entry)
+    return servers
+
+
+@router.get("/webrtc-config", summary="Return non-secret ICE server configuration for WebRTC")
+async def get_webrtc_config(
+    principal: Principal = Depends(require_scope("read")),
+) -> dict[str, object]:
+    """Expose sanitized STUN/TURN entries only to authenticated principals."""
+    _ = principal
+    return {"ice_servers": webrtc_ice_servers()}
 
 
 @router.post(
