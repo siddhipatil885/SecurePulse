@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { Camera } from '../types';
 import type { PersonTrack } from '../types';
-import { frigateWebRtcUrl } from '../api';
+import { fetchWebRtcIceServers, frigateWebRtcUrl } from '../api';
 import DetectionOverlay from './DetectionOverlay';
 import './CameraFeed.css';
 
@@ -43,7 +43,9 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ propertyId, camera, isPrimary, 
       if (camera.status !== 'enabled' || !streamVideo) return;
       setStreamState('connecting');
       try {
-      const connection = new RTCPeerConnection();
+      const iceServers = await fetchWebRtcIceServers(propertyId, abort.signal);
+      if (disposed) return;
+      const connection = new RTCPeerConnection(iceServers.length ? { iceServers } : undefined);
       peer = connection;
       connection.addTransceiver('video', { direction: 'recvonly' });
       connection.ontrack = (event) => {

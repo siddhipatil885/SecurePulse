@@ -7,6 +7,7 @@ import RecentEvents from './RecentEvents';
 import CameraStatus from './CameraStatus';
 import IncidentWorkspace from './IncidentWorkspace';
 import OperatorWorkspace from './OperatorWorkspace';
+import CameraOnboardingWizard from './CameraOnboardingWizard';
 import { dashboardBase, fetchDashboardData, mapTrack } from '../api';
 import type { DashboardData, PropertyAccess } from '../api';
 import type { Camera, PersonTrack, SecurityAlert, SecurityEvent, SystemStatus } from '../types';
@@ -25,6 +26,7 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
   const [revision, setRevision] = useState(0);
   const [view, setView] = useState<'monitoring' | 'incidents'>('monitoring');
   const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   
   const [primaryCameraId, setPrimaryCameraId] = useState<string | null>(null);
 
@@ -131,8 +133,25 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
       
       <main className="dashboard-main">
         <nav className="workspace-tabs" aria-label="Dashboard views"><button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}>Live monitoring</button>
-          <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}>Incidents ({overview.total_incidents})</button></nav>
+          <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}>Incidents ({overview.total_incidents})</button>
+          {property.role !== 'reporter' && (
+            <button type="button" onClick={() => { setView('monitoring'); setShowOnboarding((open) => !open); }}>
+              {showOnboarding ? 'Hide camera wizard' : '+ Add camera'}
+            </button>
+          )}</nav>
         {!streamConnected && <p role="status">Live connection interrupted. Reconnecting; data refreshes automatically.</p>}
+        {view === 'monitoring' && showOnboarding && property.role !== 'reporter' && (
+          <CameraOnboardingWizard
+            propertyId={property.id}
+            propertyName={property.name}
+            onRegistered={(cameraId) => {
+              setShowOnboarding(false);
+              setPrimaryCameraId(cameraId);
+              setRevision((value) => value + 1);
+            }}
+            onClose={() => setShowOnboarding(false)}
+          />
+        )}
         {view === 'incidents' && (property.role === 'reporter'
           ? <IncidentWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} property={property} initialId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />
           : <OperatorWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} propertyId={property.id} initialCameraId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />)}
@@ -140,7 +159,14 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         {loading && <div className="empty-state">Loading dashboard data...</div>}
         {error && <div className="empty-state" role="alert">Unable to load dashboard data: {error}
           <button onClick={() => { setLoading(true); setRevision(value => value + 1); }}>Retry dashboard</button></div>}
-        {!loading && !error && !primaryCamera && <div className="empty-state">No cameras are configured.</div>}
+        {!loading && !error && !primaryCamera && (
+          <div className="empty-state">
+            No cameras are configured.
+            {property.role !== 'reporter' && (
+              <button type="button" onClick={() => setShowOnboarding(true)}>Add your first camera</button>
+            )}
+          </div>
+        )}
         {!loading && !error && primaryCamera && (
           <div className="monitor-layout">
         <div className="dashboard-center-section">
