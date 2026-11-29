@@ -1,5 +1,10 @@
 # SecurePulse
 
+> For current implementation and merge validation, see
+> [the merge report](../docs/status/merge-verification-2026-11-29.md)
+> and [dispatch runbook](../docs/runbooks/dispatch.md). The project overview
+> below includes historical roadmap labels.
+
 ### Intelligent Emergency Response & Surveillance Network
 
 > **Real-time AI surveillance, intelligent threat detection, and rapid emergency alerting.**

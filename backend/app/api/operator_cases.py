@@ -319,7 +319,7 @@ async def grant(property_id: int, source: CaseSource, source_id: int, evidence_i
         incident, item = await CaseService(session).evidence_record(property_id, source, source_id, evidence_id)
         if source == "reporter":
             await ReporterStorage(get_settings()).ensure(item.file_path)
-        elif not evidence_api.frigate_snapshot(item, incident):
+        elif not evidence_api.frigate_snapshot(item, incident) and not evidence_api.frigate_clip(item, incident):
             evidence_api.media_path(item.file_path)
     settings = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(seconds=60)
@@ -343,7 +343,11 @@ async def content(property_id: int, source: CaseSource, source_id: int, evidence
     settings = get_settings()
     try:
         claims = jwt.decode(grant, settings.jwt_secret, algorithms=[settings.jwt_algorithm], audience="operator-case-evidence",
-            options={"require": ["aud", "exp", "sub", "source", "source_id", "property_id", "evidence_id", "media_source", "assignment_id"]})
+            options={"require": ["aud", "exp", "sub", "source", "source_id", "property_id", "evidence_id", "media_source"]})
+        # Incident media has an explicit null assignment binding. PyJWT's
+        # required-claim check rejects nulls, so check presence separately.
+        if "assignment_id" not in claims:
+            raise ValueError("Missing assignment binding")
         if (claims["sub"], claims["source"], claims["source_id"], claims["property_id"], claims["evidence_id"], claims["media_source"], claims["assignment_id"]) != (
                 principal.subject, source, source_id, property_id, evidence_id, media_source, assignment_id):
             raise ValueError("Grant binding mismatch")

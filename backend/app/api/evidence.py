@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 from urllib.parse import quote
+import re
 
 import jwt
 import httpx
@@ -18,13 +19,20 @@ from app.core.dependencies import get_session
 from app.core.exceptions import ApplicationError
 from app.models import Evidence, SecurityEvent
 from app.models.operations import AuditRecord
+from app.services.reporter_media import event_media
 
 router = APIRouter(prefix="/evidence", tags=["evidence"])
 
 
 def frigate_snapshot(evidence, incident) -> bool:
     return (evidence.type.upper() == "SNAPSHOT" and bool(incident.frigate_event_id)
-            and evidence.file_path.startswith("/api/v1/frigate/cameras/"))
+            and (evidence.file_path.startswith("/api/v1/frigate/cameras/")
+                 or evidence.file_path == f"frigate://events/{incident.frigate_event_id}/snapshot"))
+
+
+def frigate_clip(evidence, incident) -> bool:
+    return (evidence.type.upper() == "CLIP" and bool(incident.frigate_event_id)
+            and evidence.file_path == f"frigate://events/{incident.frigate_event_id}/clip")
 
 
 def media_path(reference: str) -> Path:
@@ -74,7 +82,7 @@ async def grant_access(
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     evidence, incident = await lookup(session, evidence_id, principal.property_ids)
-    if not frigate_snapshot(evidence, incident):
+    if not frigate_snapshot(evidence, incident) and not frigate_clip(evidence, incident):
         media_path(evidence.file_path)
     settings = get_settings()
     if len(settings.jwt_secret) < 32:
@@ -114,6 +122,12 @@ async def content(
 async def serve_evidence(evidence, incident, principal, session):
     """Serve an already authorized evidence record; callers validate their grant."""
     settings = get_settings()
+    if frigate_snapshot(evidence, incident) or frigate_clip(evidence, incident):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,255}", incident.frigate_event_id):
+            raise ApplicationError("MEDIA_NOT_FOUND", "Recorded evidence is unavailable.", 404)
+    if frigate_clip(evidence, incident):
+        await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
+        return await event_media(incident, "clip", None)
     if frigate_snapshot(evidence, incident):
         # Use this incident's immutable Frigate event ID, never the camera's
         # latest image or an arbitrary URL stored in event metadata.

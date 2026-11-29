@@ -29,13 +29,17 @@ test('registration validates passwords, collects property details and persists a
   await page.getByRole('button', { name: 'Continue to property details' }).click();
   await page.getByLabel('Property name', { exact: true }).fill('New test residence');
   await page.getByLabel('Property address', { exact: true }).fill('44 Example Road');
+  const registered = page.waitForResponse(response => response.url().endsWith('/dashboard/auth/register') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  // Inspect the emitted policy: browser automation ports can normalize cookie
+  // metadata differently, while Set-Cookie is the actual server contract.
+  const registrationHeaders = await (await registered).allHeaders();
+  expect(registrationHeaders['set-cookie']).toMatch(/;\s*SameSite=strict/i);
   await expect(page.getByRole('heading', { name: 'New test residence', exact: true })).toBeVisible();
   await expect(page.getByText('No cameras are configured.')).toBeVisible();
   const cookies = await context.cookies();
   const cookie = cookies.find(item => item.name === 'securepulse_dashboard');
   expect(cookie?.httpOnly).toBe(true);
-  expect(cookie?.sameSite).toBe('Strict');
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'New test residence', exact: true })).toBeVisible();
@@ -43,6 +47,17 @@ test('registration validates passwords, collects property details and persists a
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+});
+
+test('cross-origin cookie mutations are rejected and preserve the signed-in session', async ({ page }) => {
+  await signIn(page);
+  const rejected = await page.request.post('/api/v1/dashboard/auth/logout', {
+    headers: { Origin: 'https://untrusted.example', 'X-Dashboard-Request': '1' },
+  });
+  expect(rejected.status()).toBe(403);
+  expect((await page.request.get('/api/v1/dashboard/auth/session')).status()).toBe(200);
+  await page.reload();
+  await expect(page.getByLabel('Select property')).toBeVisible();
 });
 
 test('property switching replaces cameras, incidents and details; delayed responses cannot restore previous property data', async ({ page }) => {
@@ -163,12 +178,19 @@ test('mobile reports stream into the operator queue with evidence, actions and m
   let assignment = { id: detail.dispatch.assignment_id, version: detail.dispatch.version };
   const marshalLogin = await page.request.post('/api/v1/auth/login', { data: { email: 'marshal@example.test', password } });
   const marshalHeaders = { Authorization: `Bearer ${(await marshalLogin.json()).access_token}` };
-  for (const status of ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'COMPLETED']) {
+  for (const status of ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']) {
     const response = await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/${status === 'ACCEPTED' ? 'accept' : 'progress'}`, {
-      headers: marshalHeaders, data: { expected_version: assignment.version, ...(status === 'ACCEPTED' ? {} : { status }) },
+      headers: marshalHeaders, data: { expected_version: assignment.version, ...(status === 'ACCEPTED' ? {} : { status }),
+        ...(status === 'PENDING_REVIEW' ? { review_summary: 'Investigation complete with no ongoing threat.' } : {}) },
     });
     expect(response.status()).toBe(200); assignment = await response.json();
   }
+  const ownerLogin = await page.request.post('/api/v1/auth/login', { data: { email: 'owner@example.test', password } });
+  const approved = await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/review?property_id=1`, {
+    headers: { Authorization: `Bearer ${(await ownerLogin.json()).access_token}` },
+    data: { expected_version: assignment.version, approved: true, reason: 'Reviewed response and evidence' },
+  });
+  expect(approved.status()).toBe(200);
   await expect(page.getByText(/Assignment #\d+ · COMPLETED · Marshal #1/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Cancel assignment', exact: true })).toHaveCount(0);
   expect((await (await page.request.get(`/api/v1/reporter/incidents/${report.id}`, { headers: bearer })).json()).status).toBe('RESOLVED');

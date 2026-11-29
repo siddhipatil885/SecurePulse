@@ -20,6 +20,8 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
+      "expo-status-bar",
+      "expo-video",
       ["expo-location", {
         "locationWhenInUsePermission": "Attach your current location to an incident report when you choose.",
         "locationAlwaysPermission": false,

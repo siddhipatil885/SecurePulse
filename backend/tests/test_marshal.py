@@ -89,7 +89,21 @@ async def test_progress_notes_conflicts_and_history(factory):
         assert (await client.post(path + '/notes', json={'text': 'Investigated entrance. No ongoing threat.', 'expected_version': version})).status_code == 201
         detail = (await client.get(path)).json()
         assert detail['timeline'][-1]['note'] == 'Investigated entrance. No ongoing threat.'
-        assert (await client.post(f'/api/v1/dispatch/offers/{assignment_id}/progress', json={'expected_version': version, 'status': 'COMPLETED'})).status_code == 200
+        for status in ('INVESTIGATING', 'PENDING_REVIEW'):
+            response = await client.post(f'/api/v1/dispatch/offers/{assignment_id}/progress', json={
+                'expected_version': version, 'status': status,
+                **({'review_summary': 'Investigated entrance. No ongoing threat.'} if status == 'PENDING_REVIEW' else {})})
+            assert response.status_code == 200, response.text
+            version = response.json()['version']
+        assert (await client.get('/api/v1/marshal/assignments')).json()['items'][0]['status'] == 'PENDING_REVIEW'
+        async with factory() as session, session.begin():
+            session.add(User(id=3, subject='owner:3', active=True))
+            await session.flush()
+            session.add(PropertyMembership(user_id=3, property_id=1, role='owner', active=True))
+        async with await make_client(factory, 3) as owner:
+            review = await owner.post(f'/api/v1/dispatch/offers/{assignment_id}/review?property_id=1', json={
+                'expected_version': version, 'approved': True, 'reason': 'Reviewed investigation and evidence'})
+            assert review.status_code == 200, review.text
         assert (await client.get('/api/v1/marshal/assignments')).json()['items'] == []
         assert (await client.get('/api/v1/marshal/assignments?history=true')).json()['items'][0]['status'] == 'COMPLETED'
         assert (await client.post(path + '/notes', json={'text': 'After completion', 'expected_version': version + 1})).status_code == 409

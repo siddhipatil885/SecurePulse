@@ -1,5 +1,8 @@
 # SecurePulse
 
+For the November 29 integration and verification of the review/dispatch branch,
+see [the merge report](docs/status/merge-verification-2026-11-29.md).
+
 SecurePulse connects camera detections to incident review, property-owner alerts
 and marshal response. It combines Frigate/MQTT, a FastAPI backend, PostgreSQL,
 a React command dashboard, and separate Expo apps for owners and marshals.

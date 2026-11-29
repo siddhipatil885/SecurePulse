@@ -34,6 +34,12 @@ jest.mock('expo-router', () => ({ router: { push: jest.fn(), replace: jest.fn() 
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('expo-location', () => ({ requestForegroundPermissionsAsync: jest.fn(), getCurrentPositionAsync: jest.fn(), Accuracy: { Balanced: 3 } }));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn() }));
+jest.mock('react-native-maps', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const MapView = ({ children, ...props }: any) => React.createElement(View, props, children);
+  return { __esModule: true, default: MapView, Marker: MapView, Polyline: MapView };
+});
 jest.mock('expo-video', () => ({
   useVideoPlayer: () => ({ addListener: () => ({ remove: jest.fn() }) }),
   VideoView: ({ accessibilityLabel }: any) => require('react').createElement(require('react-native').View, { accessibilityLabel }),

@@ -34,11 +34,11 @@ async function openIncident(page: Page, accept = true) {
   await page.getByRole('button', { name: /^Incidents \(/ }).click();
   await page.getByRole('button', { name: new RegExp(`#${incident.id} · THEFT`) }).click();
   await expect(page.getByRole('heading', { name: `Reported incident #${incident.id}`, exact: true })).toBeVisible();
-  return { incident, assignment, marshal };
+  return { incident, assignment, marshal, owner };
 }
 
 test('live marshal positions refresh without a click, export in the report and disappear after completion', async ({ page }) => {
-  const { incident, assignment, marshal } = await openIncident(page);
+  const { incident, assignment, marshal, owner } = await openIncident(page);
   await expect(page.getByText('Waiting for the responder to share a location.')).toBeVisible();
   const locationUrl = `/api/v1/marshal/assignments/${assignment.id}/location`;
   expect((await page.request.post(locationUrl, { headers: marshal, data: { latitude: 19, longitude: 72, accuracy_m: 5, speed_mps: 8 } })).status()).toBe(200);
@@ -58,10 +58,14 @@ test('live marshal positions refresh without a click, export in the report and d
   expect(report.incident.latest_assignment.responder_location.latitude).toBe(19.001);
   expect(report.tracking.location_history_included).toBe(false);
   let version = assignment.version;
-  for (const status of ['EN_ROUTE', 'ON_SCENE', 'COMPLETED']) {
-    const result = await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/progress`, { headers: marshal, data: { expected_version: version, status } });
+  for (const status of ['EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']) {
+    const result = await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/progress`, { headers: marshal, data: { expected_version: version, status,
+      ...(status === 'PENDING_REVIEW' ? { review_summary: 'Investigation complete with no ongoing threat.' } : {}) } });
     expect(result.status()).toBe(200); version = (await result.json()).version;
   }
+  expect((await page.request.post(`/api/v1/dispatch/offers/${assignment.id}/review?property_id=1`, {
+    headers: owner, data: { expected_version: version, approved: true, reason: 'Reviewed response and evidence' },
+  })).status()).toBe(200);
   await expect(page.getByLabel('Responder location', { exact: true })).toHaveCount(0);
 });
 

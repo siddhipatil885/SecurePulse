@@ -140,16 +140,16 @@ export function mapAlert(event: SecurityEvent): SecurityAlert {
 
 export async function fetchDashboardData(propertyId: number, signal?: AbortSignal, unified = false): Promise<DashboardData> {
   const base = `/properties/${propertyId}`;
-  const [apiCameras, eventPage, apiTracks, cameraOverview, caseOverview] = await Promise.all([
+  const [apiCameras, eventPage, apiTracks, cameraOverview, caseOverview, alertPage] = await Promise.all([
     request<ApiCamera[]>(`${base}/cameras`, { signal }),
     request<EventPage>(`${base}/incidents`, { signal }),
     request<Record<string, ApiTrack[]>>(`${base}/tracks`, { signal }),
     request<DashboardData['overview']>(`${base}/overview`, { signal }),
     unified ? request<CaseOverview>(`${base}/cases/overview`, { signal }) : Promise.resolve(null),
+    request<EventPage>(`${base}/incidents?active_alerts=true`, { signal }),
   ]);
   const events = eventPage.items.map(mapEvent);
-  const alerts = events
-    .filter((event) => ['OPEN', 'ACKNOWLEDGED'].includes(event.status ?? ''))
+  const alerts = alertPage.items.map(mapEvent)
     .filter((event) => ['high', 'critical'].includes(event.severity?.toLowerCase() ?? ''))
     .map(mapAlert);
 

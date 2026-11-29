@@ -2,6 +2,11 @@
 
 This directory contains the active FastAPI backend for SecurePulse.
 
+Merge decisions and verification are tracked in
+[the merge report](../docs/status/merge-verification-2026-11-29.md).
+For current operator/responder access and optional webhook delivery,
+see [the dispatch runbook](../docs/runbooks/dispatch.md).
+
 For the full architecture, feature overview, and project setup, see the canonical project guide in [PROJECT_README.md](PROJECT_README.md).
 
 ## Backend-specific setup

@@ -151,6 +151,16 @@ async def factory():
     await engine.dispose()
 
 
+async def complete_investigation(service, offer_id, version):
+    await service.marshal_progress(offer_id=offer_id, user_id=1, status="INVESTIGATING",
+        expected_version=version, actor_subject="marshal:1")
+    pending = await service.marshal_progress(offer_id=offer_id, user_id=1, status="PENDING_REVIEW",
+        expected_version=version + 1, actor_subject="marshal:1", review_summary="Investigation completed; no remaining threat.")
+    assert pending.status == "PENDING_REVIEW"
+    return await service.supervisor_review(offer_id=offer_id, expected_version=pending.version,
+        approved=True, reason="Reviewed response and evidence", actor_subject="dispatcher:1")
+
+
 @pytest.mark.asyncio
 async def test_offer_history_and_outbox_are_created_together(factory):
     async with factory() as session:
@@ -349,13 +359,7 @@ async def test_marshal_progress_and_completion_resolve_incident(factory):
             expected_version=3,
             actor_subject="marshal:1",
         )
-        completed = await service.marshal_progress(
-            offer_id=offer.id,
-            user_id=1,
-            status="COMPLETED",
-            expected_version=4,
-            actor_subject="marshal:1",
-        )
+        completed = await complete_investigation(service, offer.id, 4)
         await session.commit()
 
         incident = await session.get(SecurityEvent, 1)
@@ -376,6 +380,8 @@ async def test_marshal_progress_and_completion_resolve_incident(factory):
             "ACCEPTED",
             "EN_ROUTE",
             "ON_SCENE",
+            "INVESTIGATING",
+            "PENDING_REVIEW",
             "COMPLETED",
         ]
 
@@ -738,13 +744,7 @@ async def test_detection_to_resolution_drill_with_fake_notification_provider(
             expected_version=3,
             actor_subject="marshal:1",
         )
-        await service.marshal_progress(
-            offer_id=offer.id,
-            user_id=1,
-            status="COMPLETED",
-            expected_version=4,
-            actor_subject="marshal:1",
-        )
+        await complete_investigation(service, offer.id, 4)
         await session.commit()
 
     fake_provider = RecordingFakeProvider()
@@ -775,6 +775,8 @@ async def test_detection_to_resolution_drill_with_fake_notification_provider(
             "ACCEPTED",
             "EN_ROUTE",
             "ON_SCENE",
+            "INVESTIGATING",
+            "PENDING_REVIEW",
             "COMPLETED",
         ]
         assert attempts

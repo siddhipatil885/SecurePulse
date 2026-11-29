@@ -214,10 +214,14 @@ async def cameras(principal: Principal = Depends(property_access), service: Came
 
 @router.get("/properties/{property_id}/incidents", response_model=EventPage)
 async def incidents(page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=100),
+                    active_alerts: bool = Query(False),
                     status: Literal["OPEN", "ACKNOWLEDGED", "UNCLASSIFIED", "RESOLVED", "DISMISSED", "CLOSED"] | None = None,
                     severity: Literal["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"] | None = None,
                     principal: Principal = Depends(property_access), session: AsyncSession = Depends(get_session)):
     statement = select(SecurityEvent).where(SecurityEvent.property_id.in_(principal.property_ids))
+    if active_alerts:
+        statement = statement.where(SecurityEvent.severity.in_(["HIGH", "CRITICAL"]),
+            SecurityEvent.status.not_in(["RESOLVED", "DISMISSED", "CLOSED"]))
     if status is not None:
         statement = statement.where(SecurityEvent.status == status)
     if severity is not None:

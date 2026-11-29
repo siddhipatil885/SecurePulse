@@ -107,6 +107,7 @@ class NotificationDispatcher:
                 self.worker_id,
                 now,
                 limit,
+                exclude_destination_prefixes=("webhook:",),
             )
             jobs = [
                 (

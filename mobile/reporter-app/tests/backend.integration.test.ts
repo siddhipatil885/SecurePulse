@@ -78,13 +78,21 @@ it('integrates mobile sessions, reports, evidence, dashboard dispatch and marsha
   // A real mixed-role response must parse even though the reporter app only
   // permits selecting memberships with report access.
   expect((await marshal.profile(marshalToken)).properties[0]?.role).toBe('marshal');
-  for (const status of ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'COMPLETED']) {
+  for (const status of ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']) {
     const response = await fetch(`${base}/api/v1/dispatch/offers/${assignment.id}/${status === 'ACCEPTED' ? 'accept' : 'progress'}`, {
       method: 'POST', headers: { Authorization: `Bearer ${marshalToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expected_version: assignment.version, ...(status === 'ACCEPTED' ? {} : { status }) }),
+      body: JSON.stringify({ expected_version: assignment.version, ...(status === 'ACCEPTED' ? {} : { status }),
+        ...(status === 'PENDING_REVIEW' ? { review_summary: 'Investigation complete with no ongoing threat.' } : {}) }),
     });
     expect(response.status, await response.clone().text()).toBe(200); assignment = await response.json();
   }
+  expect((await api.incident(report.id)).dispatch?.status).toBe('PENDING_REVIEW');
+  const ownerToken = (await createApi(base, () => null, () => {}).login('owner@example.test', password)).access_token;
+  const review = await fetch(`${base}/api/v1/dispatch/offers/${assignment.id}/review?property_id=1`, {
+    method: 'POST', headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: assignment.version, approved: true, reason: 'Reviewed response and evidence' }),
+  });
+  expect(review.status, await review.clone().text()).toBe(200);
   const resolved = await api.incident(report.id);
   expect(resolved.status).toBe('RESOLVED'); expect(resolved.dispatch?.status).toBe('COMPLETED');
   expect((await (await fetch(casePath, { headers: { Cookie: cookie } })).json()).status).toBe('RESOLVED');

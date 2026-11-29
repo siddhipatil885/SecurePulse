@@ -12,6 +12,7 @@ def test_models_are_registered_with_shared_metadata() -> None:
     assert set(Base.metadata.tables) == {
         "alerts",
         "assignment_events",
+        "assignment_messages",
         "assignments",
         "audit_records",
         "camera_health_observations",
@@ -19,6 +20,8 @@ def test_models_are_registered_with_shared_metadata() -> None:
         "evidence",
         "incident_status_history",
         "marshal_availability",
+        "marshal_evidence",
+        "marshal_location_history",
         "marshal_profiles",
         "marshal_onboarding",
         "notification_attempts",

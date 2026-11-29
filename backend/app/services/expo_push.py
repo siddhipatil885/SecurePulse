@@ -80,7 +80,7 @@ class ExpoPushWorker:
     async def run_once(self, limit=25):
         async with self.factory() as session, session.begin():
             rows = await OutboxRepository(session).claim_batch('expo-push', datetime.now(timezone.utc), limit,
-                exclude_destination_prefixes=('sms:', 'voice:', 'whatsapp:', 'emergency:'))
+                exclude_destination_prefixes=('sms:', 'voice:', 'whatsapp:', 'emergency:', 'webhook:'))
             ids = [row.id for row in rows]
         for row_id in ids:
             try:

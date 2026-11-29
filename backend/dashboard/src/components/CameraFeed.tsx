@@ -42,6 +42,7 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ propertyId, camera, isPrimary, 
     const startStream = async () => {
       if (camera.status !== 'enabled' || !streamVideo) return;
       setStreamState('connecting');
+      try {
       const connection = new RTCPeerConnection();
       peer = connection;
       connection.addTransceiver('video', { direction: 'recvonly' });
@@ -51,13 +52,14 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ propertyId, camera, isPrimary, 
         }
       };
       connection.onconnectionstatechange = () => {
-        if (!disposed && connection.connectionState === 'failed') {
+        if (!disposed && ['failed', 'disconnected'].includes(connection.connectionState)) {
           setStreamState('unavailable');
+          connection.close();
         }
       };
 
-      try {
         const offer = await connection.createOffer();
+        if (disposed) return;
         await connection.setLocalDescription(offer);
         if (connection.iceGatheringState !== 'complete') {
           await new Promise<void>((resolve) => {
@@ -88,6 +90,7 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ propertyId, camera, isPrimary, 
         if (disposed) return;
         await connection.setRemoteDescription({ type: 'answer', sdp: await response.text() });
       } catch {
+        peer?.close();
         if (!disposed) setStreamState('unavailable');
       }
     };
