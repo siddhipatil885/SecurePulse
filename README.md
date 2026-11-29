@@ -27,7 +27,7 @@ not delivered.
 | Responder position | Active-job foreground/background location capture and up to 24 hours of assignment-scoped history. Owner mobile shows the recent route and current location; the dashboard shows latest position, age, distance and ETA. Physical-device cadence and background behavior remain to be verified; capture requests high-accuracy updates every five seconds with no movement threshold. Road-routing ETA is available with a configured OSRM-compatible service; otherwise estimates are labeled as straight-line approximations. |
 | Incident downloads | On-demand JSON reports with the full timeline, notes, evidence metadata, assignments and notification history. Automatic closure reports, media bundles, GPS history and printable/shareable exports remain. |
 | Notification infrastructure | Owner and marshal Expo registration, outbox delivery, receipts and notification taps; SMS, voice, WhatsApp and agency-webhook adapters. Live operation requires configured credentials and device acceptance. |
-| Deployment foundations | Canonical Compose stack, migrations through `0024`, health checks, host handoff/recovery scripts, provider-setting passthrough, and a dedicated persistent volume for encrypted identity documents. |
+| Deployment foundations | Canonical Compose stack, migrations through `0025`, health checks, host handoff/recovery scripts, provider-setting passthrough, and a dedicated persistent volume for encrypted identity documents. |
 
 The current marshal workflow is:
 

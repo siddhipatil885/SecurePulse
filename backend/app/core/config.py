@@ -129,6 +129,28 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
     frame_width: int = Field(default=1280, gt=0, validation_alias="FRAME_WIDTH")
     frame_height: int = Field(default=720, gt=0, validation_alias="FRAME_HEIGHT")
+    camera_credential_key: str = Field(
+        default="", validation_alias="CAMERA_CREDENTIAL_KEY", repr=False
+    )
+    camera_discovery_allowed_cidrs: str = Field(
+        default="192.168.0.0/16,10.0.0.0/8,172.16.0.0/12",
+        validation_alias="CAMERA_DISCOVERY_ALLOWED_CIDRS",
+    )
+    frigate_config_path: str = Field(
+        default="", validation_alias="FRIGATE_CONFIG_PATH"
+    )
+    frigate_auto_reload: bool = Field(
+        default=False, validation_alias="FRIGATE_AUTO_RELOAD"
+    )
+    webrtc_ice_servers: str = Field(
+        default="", validation_alias="WEBRTC_ICE_SERVERS"
+    )
+    webrtc_turn_username: str = Field(
+        default="", validation_alias="WEBRTC_TURN_USERNAME", repr=False
+    )
+    webrtc_turn_credential: str = Field(
+        default="", validation_alias="WEBRTC_TURN_CREDENTIAL", repr=False
+    )
 
     @model_validator(mode="after")
     def validate_authentication_configuration(self) -> "Settings":

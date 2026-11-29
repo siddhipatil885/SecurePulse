@@ -81,3 +81,14 @@ class CameraRepository:
             statement = statement.limit(limit)
         rows = (await self.session.execute(self._with_latest_health(statement))).all()
         return [self._attach_health(row) for row in rows]
+
+    async def create(self, camera: Camera) -> Camera:
+        self.session.add(camera)
+        await self.session.flush()
+        return camera
+
+    async def commit(self) -> None:
+        await self.session.commit()
+
+    async def rollback(self) -> None:
+        await self.session.rollback()

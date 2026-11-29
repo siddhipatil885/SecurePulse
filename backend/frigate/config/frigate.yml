@@ -50,20 +50,20 @@ cameras:
             - record
     detect:
       enabled: true
-      width: 640
-      height: 480
+      width: 1280
+      height: 720
       fps: 5
     objects:
       track:
         - person
     record:
-      enabled: false
+      enabled: true
       retain:
-        days: 7
+        days: 3
         mode: motion
       events:
         retain:
-          default: 14
+          default: 7
           mode: active_objects
     snapshots:
       enabled: true
@@ -81,6 +81,7 @@ cameras:
           input_args: preset-rtsp-restream
           roles:
             - detect
+            - record
     detect:
       enabled: true
       width: 1280
@@ -90,7 +91,14 @@ cameras:
       track:
         - person
     record:
-      enabled: false
+      enabled: true
+      retain:
+        days: 3
+        mode: motion
+      events:
+        retain:
+          default: 7
+          mode: active_objects
     snapshots:
       enabled: true
       clean_copy: true

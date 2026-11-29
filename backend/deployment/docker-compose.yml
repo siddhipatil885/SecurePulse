@@ -89,6 +89,8 @@ services:
       - ultrafast
       - -tune
       - zerolatency
+      - -g
+      - "20"
       - -pix_fmt
       - yuv420p
       - -f

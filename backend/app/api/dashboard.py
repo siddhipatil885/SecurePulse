@@ -23,7 +23,15 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.reporter_auth import get_reporter, hash_password, issue_token, require_reporter_auth_enabled
 from app.database.database import get_session_factory
 from app.models import Property, PropertyMembership, User, SecurityEvent
-from app.schemas.camera import CameraResponse
+from app.schemas.camera import (
+    CameraDiscoveryRequest,
+    CameraRegisterRequest,
+    CameraResponse,
+    CameraUpdateRequest,
+    CameraValidateRequest,
+    CameraValidationResponse,
+    DiscoveredCameraResponse,
+)
 from app.schemas.event import EventPage, EventResponse
 from app.schemas.incident import IncidentCommand, IncidentHistoryResponse, EvidenceResponse
 from app.schemas.reporter import LoginRequest
@@ -305,6 +313,61 @@ async def evidence_content(evidence_id: int, grant: str = Query(min_length=1, ma
 @router.post("/properties/{property_id}/cameras/{camera_id}/webrtc")
 async def webrtc(camera_id: int, request: Request, principal: Principal = Depends(property_access), service: CameraService = Depends(get_camera_service)):
     return await frigate_api.negotiate_webrtc(camera_id, request, principal, service)
+
+
+@router.get("/properties/{property_id}/cameras/webrtc-config")
+async def property_webrtc_config(principal: Principal = Depends(property_access)):
+    _ = principal
+    return {"ice_servers": frigate_api.webrtc_ice_servers()}
+
+
+def _require_camera_admin(principal: Principal) -> None:
+    if "write" not in principal.scopes:
+        raise ApplicationError("FORBIDDEN", "Only property owners and dispatchers may onboard or manage cameras.", 403)
+
+
+@router.post("/properties/{property_id}/cameras/discover", response_model=list[DiscoveredCameraResponse])
+async def discover_property_cameras(
+    body: CameraDiscoveryRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.discover_cameras(body)
+
+
+@router.post("/properties/{property_id}/cameras/validate", response_model=CameraValidationResponse)
+async def validate_property_camera(
+    body: CameraValidateRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.validate_stream(body)
+
+
+@router.post("/properties/{property_id}/cameras", response_model=CameraResponse, status_code=201)
+async def register_property_camera(
+    property_id: int,
+    body: CameraRegisterRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    if body.property_id != property_id:
+        raise ApplicationError("PROPERTY_MISMATCH", "Camera property ID does not match the selected property.", 422)
+    return await service.register_camera(body)
+
+
+@router.patch("/properties/{property_id}/cameras/{camera_id}", response_model=CameraResponse)
+async def update_property_camera(
+    camera_id: int,
+    body: CameraUpdateRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.update_camera(camera_id, body, property_ids=principal.property_ids)
 
 
 @router.websocket("/properties/{property_id}/stream")

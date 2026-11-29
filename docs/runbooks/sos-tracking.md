@@ -1,6 +1,6 @@
 # SOS and response tracking
 
-Apply the reviewed `0024_sos` migration to the intended backend before running
+Apply the reviewed `0025_sos` migration to the intended backend before running
 this version (`python -m alembic upgrade head` from `backend`). It adds nullable
 property coordinates and a physical-button credential table. Existing shops
 remain usable; SOS requires saved coordinates. This change does not apply the

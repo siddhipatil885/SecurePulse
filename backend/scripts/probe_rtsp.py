@@ -47,8 +47,30 @@ def probe(host: str, port: int, path: str, timeout: float = 3) -> dict:
                 if not chunk:
                     return {"path": path, "ready": False, "reason": "truncated_sdp"}
                 body += chunk
-            ready = any(line.startswith(b"m=video ") for line in body[:length].splitlines())
-            return {"path": path, "ready": ready, "reason": "video_sdp" if ready else "no_video"}
+            sdp_lines = body[:length].splitlines()
+            ready = any(line.startswith(b"m=video ") for line in sdp_lines)
+            codec = None
+            resolution = None
+            in_video = False
+            for line in sdp_lines:
+                if line.startswith(b"m=video "):
+                    in_video = True
+                elif line.startswith(b"m="):
+                    in_video = False
+                elif in_video and line.startswith(b"a=rtpmap:") and codec is None:
+                    parts = line.decode("ascii", errors="ignore").split(None, 1)
+                    if len(parts) == 2:
+                        codec = parts[1].split("/", 1)[0].strip()
+                elif in_video and line.startswith(b"a=framesize:") and resolution is None:
+                    parts = line.decode("ascii", errors="ignore").split(None, 1)
+                    if len(parts) == 2:
+                        resolution = parts[1].strip()
+            result = {"path": path, "ready": ready, "reason": "video_sdp" if ready else "no_video"}
+            if codec:
+                result["codec"] = codec
+            if resolution:
+                result["resolution"] = resolution
+            return result
     except (OSError, ValueError, IndexError, UnicodeError) as error:
         return {"path": path, "ready": False, "reason": type(error).__name__}
 

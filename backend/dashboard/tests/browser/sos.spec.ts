@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-test.beforeEach(async ({ request }, testInfo) => { expect((await request.post(`${testInfo.config.metadata.sosApiUrl ?? 'http://127.0.0.1:18081'}/__test/reset`)).ok()).toBeTruthy(); });
+test.beforeEach(async ({ request }, testInfo) => { expect((await request.post(`${testInfo.config.metadata.testApiUrl ?? 'http://127.0.0.1:18081'}/__test/reset`)).ok()).toBeTruthy(); });
 test('owner saves shop, sends one-tap SOS, adds evidence and revokes a physical button', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Email', { exact: true }).fill('owner@example.test');

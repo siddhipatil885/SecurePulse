@@ -1,8 +1,8 @@
 """Saved shop coordinates and revocable panic buttons."""
 from alembic import op
 import sqlalchemy as sa
-revision = "0024_sos"
-down_revision = "0023_marshal_field_tools"
+revision = "0025_sos"
+down_revision = "0024_camera_onboarding"
 branch_labels = None
 depends_on = None
 

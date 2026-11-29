@@ -5,7 +5,7 @@ import config from './playwright.config';
 const python = process.env.DASHBOARD_TEST_PYTHON ?? (process.platform === 'win32' ? '../.venv/Scripts/python.exe' : '../.venv/bin/python');
 export default defineConfig({
   ...config,
-  metadata: { ...config.metadata, sosApiUrl: 'http://127.0.0.1:18083' },
+  metadata: { ...config.metadata, testApiUrl: 'http://127.0.0.1:18083' },
   testMatch: 'sos.spec.ts',
   use: { ...config.use, baseURL: 'http://127.0.0.1:15175' },
   webServer: [

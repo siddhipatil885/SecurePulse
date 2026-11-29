@@ -169,6 +169,87 @@ export function frigateWebRtcUrl(propertyId: number, cameraId: string): string {
   return `${dashboardBase}/properties/${propertyId}/cameras/${encodeURIComponent(cameraId)}/webrtc`;
 }
 
+export interface DiscoveredStreamProfile {
+  token: string;
+  name: string;
+  rtsp_url: string | null;
+  encoding: string | null;
+  resolution: string | null;
+}
+
+export interface DiscoveredCamera {
+  ip_address: string;
+  port: number;
+  manufacturer: string | null;
+  model: string | null;
+  protocol: 'onvif' | 'manual_rtsp';
+  onvif_xaddr: string | null;
+  profiles: DiscoveredStreamProfile[];
+}
+
+export interface CameraValidationResult {
+  reachable: boolean;
+  authenticated: boolean;
+  frame_captured: boolean;
+  sanitized_rtsp_url: string;
+  codec: string | null;
+  resolution: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  preview_jpeg_base64: string | null;
+  error_code: string | null;
+  message: string;
+}
+
+export interface CameraRegisterPayload {
+  property_id: number;
+  name: string;
+  location: string | null;
+  rtsp_url: string;
+  username?: string;
+  password?: string;
+  stream_profile?: string;
+  discovery_protocol: 'onvif' | 'manual_rtsp';
+  enabled: boolean;
+  detect_width?: number;
+  detect_height?: number;
+  detect_fps?: number;
+}
+
+export async function fetchWebRtcIceServers(propertyId: number, signal?: AbortSignal): Promise<RTCIceServer[]> {
+  try {
+    const result = await request<{ ice_servers: RTCIceServer[] }>(`/properties/${propertyId}/cameras/webrtc-config`, { signal });
+    return Array.isArray(result.ice_servers) ? result.ice_servers : [];
+  } catch {
+    return [];
+  }
+}
+
+export function discoverPropertyCameras(propertyId: number, networkCidr: string): Promise<DiscoveredCamera[]> {
+  return request<DiscoveredCamera[]>(`/properties/${propertyId}/cameras/discover`, {
+    method: 'POST',
+    body: JSON.stringify({ network_cidr: networkCidr, timeout_seconds: 2.0 }),
+  });
+}
+
+export function validatePropertyCamera(
+  propertyId: number,
+  payload: { rtsp_url: string; username?: string; password?: string; capture_preview?: boolean },
+): Promise<CameraValidationResult> {
+  return request<CameraValidationResult>(`/properties/${propertyId}/cameras/validate`, {
+    method: 'POST',
+    body: JSON.stringify({ ...payload, capture_preview: payload.capture_preview ?? true }),
+  });
+}
+
+export function registerPropertyCamera(propertyId: number, payload: CameraRegisterPayload): Promise<ApiCamera> {
+  return request<ApiCamera>(`/properties/${propertyId}/cameras`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export interface PropertyAccess { id: number; name: string; address: string | null; latitude?: number | null; longitude?: number | null; role: 'owner' | 'dispatcher' | 'reporter' }
 export interface Profile { id: number; name: string; email: string; properties: PropertyAccess[] }
 export interface IncidentHistory { id: number; previous_status: string | null; new_status: string; actor_subject: string; reason: string; occurred_at: string }

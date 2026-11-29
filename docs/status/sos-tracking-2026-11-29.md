@@ -44,7 +44,7 @@ dependencies; they do not execute the Android/iOS operating-system services.
 
 ## Activation and remaining acceptance
 
-Apply reviewed migration `0024_sos` to the intended database, save shop
+Apply reviewed migration `0025_sos` to the intended database, save shop
 coordinates, and configure `ROUTING_BASE_URL` for road estimates. Routing is
 disabled by default. No live routing provider, physical panic-button gateway,
 signed phone build, push delivery or five-second end-to-end cadence was verified.

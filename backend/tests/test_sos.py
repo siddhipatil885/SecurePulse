@@ -125,7 +125,7 @@ def test_sos_migration_round_trip():
     from sqlalchemy import create_engine, inspect, MetaData, Table, Column, Integer
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
-    path = Path(__file__).parents[1] / "alembic/versions/0024_sos.py"
+    path = Path(__file__).parents[1] / "alembic/versions/0025_sos.py"
     spec = importlib.util.spec_from_file_location("sos_migration", path)
     migration = importlib.util.module_from_spec(spec); spec.loader.exec_module(migration)
     engine = create_engine("sqlite://")

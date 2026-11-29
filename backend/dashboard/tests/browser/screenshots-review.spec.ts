@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 
 test('capture app screens for acceptance review', async ({ page, request }, testInfo) => {
-  expect((await request.post('http://127.0.0.1:18081/__test/reset')).ok()).toBeTruthy();
+  expect((await request.post(`${testInfo.config.metadata.testApiUrl ?? 'http://127.0.0.1:18081'}/__test/reset`)).ok()).toBeTruthy();
   const folder = './playwright-report/screenshots';
   await mkdir(folder, { recursive: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
