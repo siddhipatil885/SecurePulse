@@ -8,13 +8,15 @@ export function PropertyForm({ property, onSaved, onCancel }: {
 }) {
   const [name, setName] = useState(property?.name ?? '');
   const [address, setAddress] = useState(property?.address ?? '');
+  const [latitude, setLatitude] = useState(property?.latitude?.toString() ?? '');
+  const [longitude, setLongitude] = useState(property?.longitude?.toString() ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     try {
       onSaved(await request<Profile>(property ? `/properties/${property.id}` : '/properties', {
-        method: property ? 'PATCH' : 'POST', body: JSON.stringify({ name, address }),
+        method: property ? 'PATCH' : 'POST', body: JSON.stringify({ name, address, latitude: latitude.trim() ? Number(latitude) : null, longitude: longitude.trim() ? Number(longitude) : null }),
       }));
     } catch (error) { setError(error instanceof Error ? error.message : 'Unable to save property.'); }
     finally { setBusy(false); }
@@ -24,6 +26,9 @@ export function PropertyForm({ property, onSaved, onCancel }: {
     <form onSubmit={submit}><fieldset disabled={busy}>
       <label>Property name<input required minLength={2} maxLength={255} value={name} onChange={e => setName(e.target.value)} autoComplete="organization" /></label>
       <label>Property address<textarea required minLength={5} maxLength={1000} value={address} onChange={e => setAddress(e.target.value)} autoComplete="street-address" /></label>
+      <p>Save the shop coordinates to enable one-tap SOS at this location.</p>
+      <label>Shop latitude<input type="number" step="any" min={-90} max={90} required={Boolean(longitude)} value={latitude} onChange={e => setLatitude(e.target.value)} /></label>
+      <label>Shop longitude<input type="number" step="any" min={-180} max={180} required={Boolean(latitude)} value={longitude} onChange={e => setLongitude(e.target.value)} /></label>
       {error && <p role="alert">{error}</p>}
       <button type="submit">{busy ? 'Saving…' : 'Save property'}</button>
       {onCancel && <button type="button" onClick={onCancel}>Cancel</button>}

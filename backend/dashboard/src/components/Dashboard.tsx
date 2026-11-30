@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import Header from './Header';
+import SOSPanel from './SOSPanel';
 import CameraMonitor from './CameraMonitor';
 import SecuritySummary from './SecuritySummary';
 import ActiveAlerts from './ActiveAlerts';
@@ -132,6 +133,7 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
       <Header status={systemStatus} />
       
       <main className="dashboard-main">
+        <SOSPanel key={property.id} property={property} onChanged={() => setRevision(value => value + 1)} />
         <nav className="workspace-tabs" aria-label="Dashboard views"><button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}>Live monitoring</button>
           <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}>Incidents ({overview.total_incidents})</button>
           {property.role !== 'reporter' && (

@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 
 const password = 'Dashboard-test-pass123';
-test.beforeEach(async ({ request }) => {
-  const response = await request.post('http://127.0.0.1:18081/__test/reset');
+test.beforeEach(async ({ request }, testInfo) => {
+  const response = await request.post(`${testInfo.config.metadata.testApiUrl ?? 'http://127.0.0.1:18081'}/__test/reset`);
   expect(response.ok()).toBeTruthy();
   expect((await response.json()).mode).toBe('isolated-browser-test');
 });

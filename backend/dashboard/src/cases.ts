@@ -6,7 +6,7 @@ export interface Assignment {
     latitude: number; longitude: number; accuracy_m: number | null;
     heading: number | null; speed_mps: number | null; updated_at: string;
     distance_m?: number | null; eta_seconds?: number | null;
-    eta_source?: 'gps_speed' | 'urban_fallback' | null;
+    eta_source?: 'road_route' | 'gps_speed' | 'urban_fallback' | null;
   } | null;
 }
 export interface CaseSummary {

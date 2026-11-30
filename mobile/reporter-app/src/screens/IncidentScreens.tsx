@@ -8,6 +8,7 @@ import { Screen } from '../components/Screen';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { Notice, QueryState, ui } from '../components/Content';
 import { EvidenceVideo } from '../components/EvidenceVideo';
+import { SOSEvidence } from '../components/SOSEvidence';
 import { AssignMarshal } from '../components/AssignMarshal';
 
 function idFromRoute(value: string | string[] | undefined) {
@@ -49,6 +50,7 @@ export function IncidentDetailScreen() {
       <Text style={ui.heading}>Timeline</Text>
       {incident.timeline.map(item => <Notice key={item.id}>{new Date(item.occurred_at).toLocaleString()} · {item.message}</Notice>)}
       <Text style={ui.heading}>Evidence</Text>
+      {incident.incident_type === 'SOS' && <SOSEvidence key={incident.id} incidentId={incident.id} />}
       {incident.evidence.length ? incident.evidence.map(item => <View key={item.id} style={ui.card}>
         <Notice>{item.original_filename} · {Math.ceil(item.byte_size / 1024)} KB</Notice>
         <Pressable accessibilityRole="button" onPress={() => void showEvidence(item.id)}>

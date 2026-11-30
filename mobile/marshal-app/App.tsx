@@ -57,6 +57,7 @@ function Marshal() {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [synced, setSynced] = useState<string | null>(null);
+  const [trackingMessage, setTrackingMessage] = useState<string | null>(null);
   const [pushMessage, setPushMessage] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const tokenRef = useRef<string | null>(null);
@@ -178,7 +179,7 @@ function Marshal() {
 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
 
-  const activeJob = jobs.find(job => ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(job.status));
+  const activeJob = jobs.find(job => ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(job.status));
   useEffect(() => {
     let active = true;
     if (!session || !origin) {
@@ -192,13 +193,16 @@ function Marshal() {
     let foregroundSubscription: Location.LocationSubscription | null = null;
     void startActiveLocationTracking({ origin, token: session.access_token, assignmentId: activeJob.id })
       .then(async result => {
-        if (!active || result.background) return;
+        if (!active) return;
+        setTrackingMessage(result.background ? 'Background location enabled. Requesting updates every five seconds; phone settings and signal can delay delivery.' : 'Foreground tracking only. Keep the app open; enable background location in phone settings for continuous sharing.');
+        if (result.background) return;
         const subscription = await Location.watchPositionAsync(
-          { accuracy: Location.Accuracy.Balanced, timeInterval: 15000, distanceInterval: 20 },
+          { accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 0 },
           location => {
-            if (!active) return;
+            if (!active || Date.now() - location.timestamp > 30000 || location.timestamp > Date.now() + 5000) return;
             void request(`marshal/assignments/${activeJob.id}/location`, {
               latitude: location.coords.latitude, longitude: location.coords.longitude,
+              captured_at: new Date(location.timestamp).toISOString(),
               accuracy_m: location.coords.accuracy,
               heading: location.coords.heading !== null && location.coords.heading >= 0 ? location.coords.heading : null,
               speed_mps: location.coords.speed !== null && location.coords.speed >= 0 ? location.coords.speed : null,
@@ -209,7 +213,7 @@ function Marshal() {
         else subscription.remove();
       })
       .catch(error => { if (active) setError(error instanceof Error ? error.message : 'Unable to start assignment location sharing.'); });
-    return () => { active = false; foregroundSubscription?.remove(); };
+    return () => { active = false; foregroundSubscription?.remove(); void stopActiveLocationTracking().catch(() => undefined); };
   }, [session, activeJob?.id, jobsLoaded]);
 
   useEffect(() => {
@@ -364,6 +368,7 @@ function Marshal() {
     </> : tab === 'jobs' ? <>
       <View style={s.darkCard}><View style={s.row}><View style={{ flex: 1 }}><Text style={s.darkEyebrow}>YOUR SHIFT</Text><Text style={s.whiteTitle}>{workspace?.on_duty ? 'You’re on duty' : 'Take a moment. Get ready.'}</Text></View><Switch accessibilityLabel="On duty" value={workspace?.on_duty ?? false} disabled={busy || !workspace} onValueChange={value => void run(() => duty(value))} trackColor={{ false: '#64746B', true: '#FFB498' }} thumbColor="#FFFFFF" /></View><Text style={s.white}>{workspace?.on_duty ? 'Assignment alerts are enabled here. Active responses share your location in the background when you allow it.' : 'Go on duty when you’re ready to respond.'}</Text></View>
       <View style={s.stats}><View style={s.stat}><Text style={s.number}>{pending.length}</Text><Text style={s.muted}>Incoming</Text></View><View style={s.stat}><Text style={s.number}>{active.length}</Text><Text style={s.muted}>In progress</Text></View></View>
+      {activeJob && trackingMessage && <View style={s.card}><Text style={s.label}>LOCATION SHARING</Text><Text style={s.muted}>{trackingMessage}</Text></View>}
       {pushMessage && <View accessibilityRole="text" style={s.card}><Text style={s.label}>ASSIGNMENT ALERTS</Text><Text style={s.muted}>{pushMessage}</Text></View>}
       <Text style={s.title}>Your assignments</Text>
       {jobs.length === 0 ? <View style={s.card}><Text style={s.emptyIcon}>◎</Text><Text style={s.title}>{workspace?.on_duty ? 'You’re ready for the next call.' : 'Your next response starts here.'}</Text><Text style={s.muted}>{workspace?.on_duty ? 'No active assignments. New jobs appear here automatically while this screen is open.' : 'Switch on duty above when your shift begins.'}</Text></View> : [...pending, ...active].map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />)}

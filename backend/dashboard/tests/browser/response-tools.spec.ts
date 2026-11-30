@@ -3,8 +3,8 @@ import type { Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 const password = 'Dashboard-test-pass123';
-test.beforeEach(async ({ request }) => {
-  expect((await request.post('http://127.0.0.1:18081/__test/reset')).ok()).toBeTruthy();
+test.beforeEach(async ({ request }, testInfo) => {
+  expect((await request.post(`${testInfo.config.metadata.testApiUrl ?? 'http://127.0.0.1:18081'}/__test/reset`)).ok()).toBeTruthy();
 });
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }); });
 

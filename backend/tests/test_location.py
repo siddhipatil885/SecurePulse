@@ -64,3 +64,27 @@ async def test_location_publisher_checks_assignment_access_and_rechecks_revocati
         await session.commit()
     await publisher.publish_marshal_location(1, assignment_id, {'latitude': 18})
     assert own.empty()
+
+
+@pytest.mark.asyncio
+async def test_device_capture_timestamp_rejects_delayed_points_and_preserves_fresh_fix(factory):
+    from datetime import datetime, timedelta, timezone
+    from app.api.marshal import LocationUpdate, update_location
+    from app.models import Assignment, MarshalAvailability, User
+    from app.core.exceptions import ApplicationError
+    from tests.test_marshal import offer
+    assignment_id = await offer(factory)
+    async with factory() as session:
+        assignment = await session.get(Assignment, assignment_id); assignment.status = "ACCEPTED"
+        await session.commit()
+        user = await session.get(User, 1)
+        for seconds in (60, -60):
+            with pytest.raises(ApplicationError) as error:
+                await update_location(assignment_id, LocationUpdate(latitude=18, longitude=73,
+                    captured_at=datetime.now(timezone.utc) - timedelta(seconds=seconds)), user, session)
+            assert error.value.code == "LOCATION_STALE"
+        captured = datetime.now(timezone.utc) - timedelta(seconds=10)
+        result = await update_location(assignment_id, LocationUpdate(latitude=18, longitude=73, captured_at=captured), user, session)
+        assert result["updated_at"] == captured
+        point = await session.get(MarshalAvailability, 1)
+        assert point.location_updated_at.replace(tzinfo=timezone.utc) == captured

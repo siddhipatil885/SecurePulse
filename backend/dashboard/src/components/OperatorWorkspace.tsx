@@ -162,7 +162,7 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
           {recentPosition && position.eta_seconds != null && <>
             <p>Estimated arrival: {position.eta_seconds < 60 ? 'Under 1 min' : `${Math.ceil(position.eta_seconds / 60)} min`}
               {position.distance_m != null ? ` · ${(position.distance_m / 1000).toFixed(2)} km` : ''}</p>
-            <p>Estimate uses the reported position; traffic is not included.</p>
+            <p>{position.eta_source === 'road_route' ? 'Road routing estimate; live traffic is not included.' : 'Approximate straight-line estimate; road routing is unavailable.'}</p>
           </>}
           <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${position.latitude},${position.longitude}`)}`} target="_blank" rel="noopener noreferrer">Open reported position in maps</a>
         </> : <p role="status">Waiting for the responder to share a location.</p>}

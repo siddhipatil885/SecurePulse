@@ -3,12 +3,13 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
+import os
 
 from fastapi import FastAPI
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
-from app.api import account_recovery, dashboard, dispatch, evidence, marshal, operator_cases, reporter, reporter_live
+from app.api import sos, account_recovery, dashboard, dispatch, evidence, marshal, operator_cases, reporter, reporter_live
 from app.core import auth, reporter_auth
 from app.core.config import Settings
 from app.core.dependencies import get_session
@@ -20,7 +21,7 @@ from app.models import (Camera, Evidence, MarshalAvailability, MarshalProfile, P
 
 settings = Settings(_env_file=None, app_env="development", database_url="", auth_enabled=True,
                     dispatch_notification_provider="disabled", jwt_secret="browser-test-only-secret-at-least-32-characters",
-                    cors_origins="http://127.0.0.1:15173", frigate_url="http://127.0.0.1:1", go2rtc_url="http://127.0.0.1:1")
+                    cors_origins=os.environ.get("DASHBOARD_TEST_ORIGIN", "http://127.0.0.1:15173"), frigate_url="http://127.0.0.1:1", go2rtc_url="http://127.0.0.1:1")
 for module in (auth, reporter_auth, dashboard, evidence, marshal, operator_cases, reporter, reporter_live, account_recovery):
     module.get_settings = lambda: settings
 
@@ -81,6 +82,7 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(sos.router, prefix="/api/v1")
 app.include_router(dashboard.router, prefix="/api/v1")
 app.include_router(operator_cases.router, prefix="/api/v1")
 app.include_router(reporter.router, prefix="/api/v1")

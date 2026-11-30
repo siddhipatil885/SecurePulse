@@ -19,10 +19,10 @@ export function AssignMarshal({ propertyId, source, incidentId, status, destinat
   const [chatDraft, setChatDraft] = useState('');
   const retryKey = useRef<{ selection: string; key: string } | null>(null);
   const assignment = useQuery({ queryKey: ['owner-assignment', state.profile?.id, propertyId, source, incidentId], enabled: permitted,
-    queryFn: () => api.assignment(propertyId, source, incidentId), refetchInterval: 10000 });
+    queryFn: () => api.assignment(propertyId, source, incidentId), refetchInterval: 5000 });
   const tracking = assignment.data && ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.data.status);
   const locationHistory = useQuery({ queryKey: ['owner-assignment-location', state.profile?.id, propertyId, assignment.data?.id], enabled: permitted && Boolean(tracking),
-    queryFn: () => api.assignmentLocationHistory(propertyId, assignment.data!.id), refetchInterval: 30000, staleTime: 20000 });
+    queryFn: () => api.assignmentLocationHistory(propertyId, assignment.data!.id), refetchInterval: 5000, staleTime: 4000 });
   const candidates = useQuery({ queryKey: ['eligible-marshals', state.profile?.id, propertyId], enabled: permitted && choosing,
     queryFn: () => api.eligibleMarshals(propertyId), staleTime: 0 });
   useEffect(() => {
@@ -98,6 +98,7 @@ export function AssignMarshal({ propertyId, source, incidentId, status, destinat
         <Text style={ui.heading}>Live responder location</Text>
         <Notice>Updated {new Date(assignment.data.responder_location.updated_at).toLocaleTimeString()}</Notice>
         {assignment.data.responder_location.distance_m != null && <Notice>{(assignment.data.responder_location.distance_m / 1000).toFixed(1)} km from the incident{assignment.data.responder_location.eta_seconds != null ? ` · about ${Math.max(1, Math.ceil(assignment.data.responder_location.eta_seconds / 60))} min` : ''}</Notice>}
+        {assignment.data.responder_location.eta_seconds != null && <Notice>{assignment.data.responder_location.eta_source === 'road_route' ? 'Road routing estimate; live traffic is not included.' : 'Approximate straight-line estimate; road routing is unavailable.'}</Notice>}
         <MapView style={{ height: 220, borderRadius: 12 }} region={{
           latitude: (assignment.data.responder_location.latitude + (destinationLatitude ?? assignment.data.responder_location.latitude)) / 2,
           longitude: (assignment.data.responder_location.longitude + (destinationLongitude ?? assignment.data.responder_location.longitude)) / 2,

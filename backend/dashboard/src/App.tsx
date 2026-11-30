@@ -20,6 +20,7 @@ function App() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [loading, setLoading] = useState(true);
   const [config, setConfig] = useState({ auth_enabled: false, registration_enabled: false });
   const [notice, setNotice] = useState('');
@@ -73,17 +74,18 @@ function App() {
     {error && <button className="retry-server" onClick={() => window.location.reload()}>Retry connection</button>}</>;
   return <>
     <div className="account-toolbar"><div><strong>{profile.name}</strong><span className="account-email">{profile.email}</span></div>
-      <label>Property<select aria-label="Select property" value={property?.id ?? ''} onChange={e => { const id = Number(e.target.value); setSelected(id); saveProperty(profile, id); setAdding(false); setError(''); }}>
+      <label>Property<select aria-label="Select property" value={property?.id ?? ''} onChange={e => { const id = Number(e.target.value); setSelected(id); saveProperty(profile, id); setAdding(false); setEditing(false); setError(''); }}>
         {profile.properties.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
-      <button onClick={() => setAdding(true)}>Add property</button>
+      <button onClick={() => { setAdding(true); setEditing(false); }}>Add property</button>
+      {property?.role === 'owner' && <button onClick={() => { setEditing(true); setAdding(false); }}>Edit shop location</button>}
       <button disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>
     </div>
     {error && <p role="alert" className="global-error">{error}</p>}
     {notice && <p role="status" className="property-context">{notice}</p>}
-    {adding || !property || (!property.address && property.role === 'owner')
-      ? <main className="account-page"><PropertyForm key={adding ? 'new' : property?.id ?? 'first'} property={adding ? undefined : property} onCancel={adding && property ? () => setAdding(false) : undefined}
-        onSaved={user => { if (adding || !property) { const id = user.properties.at(-1)?.id ?? null; setSelected(id); saveProperty(user, id); } setProfile(user); setAdding(false); }} /></main>
+    {adding || editing || !property || (!property.address && property.role === 'owner')
+      ? <main className="account-page"><PropertyForm key={adding ? 'new' : property?.id ?? 'first'} property={adding ? undefined : property} onCancel={(adding || editing) && property ? () => { setAdding(false); setEditing(false); } : undefined}
+        onSaved={user => { if (adding || !property) { const id = user.properties.at(-1)?.id ?? null; setSelected(id); saveProperty(user, id); } setProfile(user); setAdding(false); setEditing(false); }} /></main>
       : <><div className="property-context"><h1>{property.name}</h1><p>{property.address || 'Address not provided'} · {property.role}</p></div>
         <Dashboard key={`${profile.id}:${property.id}`} property={property} /></>}
   </>;

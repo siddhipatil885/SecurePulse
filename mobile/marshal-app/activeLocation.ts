@@ -15,20 +15,28 @@ TaskManager.defineTask(TASK, async ({ data, error }) => {
   if (!location) return;
   const stateText = await SecureStore.getItemAsync(STATE_KEY);
   if (!stateText) return;
-  const state = JSON.parse(stateText) as TrackingState;
+  let state: TrackingState;
+  try { state = JSON.parse(stateText) as TrackingState; } catch { return; }
+  // Ignore delayed batches: server timestamps must not make old fixes look live.
+  if (Date.now() - location.timestamp > 30000 || location.timestamp > Date.now() + 5000) return;
   const { latitude, longitude, accuracy, heading, speed } = location.coords;
-  await fetch(`${state.origin}/api/v1/marshal/assignments/${state.assignmentId}/location`, {
-    method: 'POST',
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  const response = await fetch(`${state.origin}/api/v1/marshal/assignments/${state.assignmentId}/location`, {
+    method: 'POST', signal: controller.signal,
     headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      latitude, longitude, accuracy_m: accuracy,
+      latitude, longitude, accuracy_m: accuracy, captured_at: new Date(location.timestamp).toISOString(),
       heading: heading !== null && heading >= 0 ? heading : null,
       speed_mps: speed !== null && speed >= 0 ? speed : null,
     }),
-  }).catch(() => undefined);
+  }).catch(() => undefined).finally(() => clearTimeout(timeout));
+  if (response && [401, 403, 404, 409].includes(response.status)) {
+    await stopActiveLocationTracking(stateText);
+  }
 });
 
-export async function startActiveLocationTracking(state: TrackingState) {
+async function startTracking(state: TrackingState) {
   const foreground = await Location.requestForegroundPermissionsAsync();
   if (!foreground.granted) throw new Error('Allow location while using the app to share your position during an active response.');
   await SecureStore.setItemAsync(STATE_KEY, JSON.stringify(state));
@@ -41,10 +49,10 @@ export async function startActiveLocationTracking(state: TrackingState) {
     return { background: false };
   }
   const options: Location.LocationTaskOptions = {
-    accuracy: Location.Accuracy.Balanced,
-    timeInterval: 15000,
-    distanceInterval: 20,
-    deferredUpdatesInterval: 15000,
+    accuracy: Location.Accuracy.High,
+    timeInterval: 5000,
+    distanceInterval: 0,
+    deferredUpdatesInterval: 5000,
     pausesUpdatesAutomatically: false,
     showsBackgroundLocationIndicator: true,
     foregroundService: {
@@ -59,7 +67,23 @@ export async function startActiveLocationTracking(state: TrackingState) {
   return { background: true };
 }
 
-export async function stopActiveLocationTracking() {
-  if (await Location.hasStartedLocationUpdatesAsync(TASK)) await Location.stopLocationUpdatesAsync(TASK);
+async function stopTracking() {
   await SecureStore.deleteItemAsync(STATE_KEY);
+  if (Constants.appOwnership !== 'expo' && await Location.hasStartedLocationUpdatesAsync(TASK)) await Location.stopLocationUpdatesAsync(TASK);
+}
+
+// Serialize permission/start/stop operations across React effect transitions.
+let lifecycle: Promise<unknown> = Promise.resolve();
+export function startActiveLocationTracking(state: TrackingState) {
+  const next = lifecycle.then(() => startTracking(state));
+  lifecycle = next.catch(() => undefined);
+  return next;
+}
+export function stopActiveLocationTracking(expectedState?: string) {
+  const next = lifecycle.then(async () => {
+    if (expectedState && await SecureStore.getItemAsync(STATE_KEY) !== expectedState) return;
+    await stopTracking();
+  });
+  lifecycle = next.catch(() => undefined);
+  return next;
 }
