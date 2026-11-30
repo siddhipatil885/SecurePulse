@@ -38,6 +38,7 @@ def render(command, overrides=None):
         'TWILIO_SMS_FROM': '', 'TWILIO_VOICE_FROM': '', 'TWILIO_WHATSAPP_FROM': '',
         'EMERGENCY_POLICE_WEBHOOK_URL': '', 'EMERGENCY_FIRE_WEBHOOK_URL': '',
         'EMERGENCY_AMBULANCE_WEBHOOK_URL': '', 'EMERGENCY_WEBHOOK_SECRET': '',
+        'WEBRTC_TURN_CREDENTIAL': 'compose-test-only',
         'EVIDENCE_STORAGE': 'local', 'CORS_ORIGINS': 'https://dashboard.example.test', **(overrides or {})}
     path = Path(__file__).resolve().parents[1] / 'deployment/docker-compose.yml'
     result = subprocess.run([*command, '--project-name', 'securepulse-config-check',

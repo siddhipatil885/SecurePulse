@@ -60,6 +60,7 @@ jobs:
       POSTGRES_PASSWORD: ci-validation-only
       MQTT_BACKEND_PASSWORD: ci-validation-only
       MQTT_FRIGATE_PASSWORD: ci-validation-only
+      WEBRTC_TURN_CREDENTIAL: ci-validation-only
     steps:
       - uses: actions/checkout@v4
         with:

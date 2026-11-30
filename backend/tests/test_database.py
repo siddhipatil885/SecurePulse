@@ -11,6 +11,7 @@ def test_models_are_registered_with_shared_metadata() -> None:
 
     assert set(Base.metadata.tables) == {
         "alerts",
+        "mqtt_event_inbox",
         "panic_buttons",
         "assignment_events",
         "assignment_messages",

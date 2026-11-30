@@ -99,7 +99,20 @@ export async function request<T>(path: string, options: RequestInit = {}): Promi
   return response.status === 204 ? undefined as T : response.json() as Promise<T>;
 }
 
-function mapCamera(camera: ApiCamera): Camera {
+function mapCamera(camera: ApiCamera & {
+  health_details?: {
+    connection_state: string;
+    stream_available: boolean;
+    camera_fps: number | null;
+    process_fps: number | null;
+    detection_fps: number | null;
+    detection_enabled: boolean | null;
+    last_successful_frame_at: string | null;
+    reconnection_attempts: number;
+    last_detection_at: string | null;
+    decoding_errors: number;
+  } | null;
+}): Camera {
   return {
     id: String(camera.id),
     name: camera.name,
@@ -107,6 +120,20 @@ function mapCamera(camera: ApiCamera): Camera {
     status: camera.enabled ? 'enabled' : 'disabled',
     lastSeen: camera.updated_at ?? camera.created_at ?? '',
     healthStatus: camera.health_status ?? 'unknown',
+    healthDetails: camera.health_details
+      ? {
+          connectionState: camera.health_details.connection_state,
+          streamAvailable: camera.health_details.stream_available,
+          cameraFps: camera.health_details.camera_fps,
+          processFps: camera.health_details.process_fps,
+          detectionFps: camera.health_details.detection_fps,
+          detectionEnabled: camera.health_details.detection_enabled,
+          lastSuccessfulFrameAt: camera.health_details.last_successful_frame_at,
+          reconnectionAttempts: camera.health_details.reconnection_attempts,
+          lastDetectionAt: camera.health_details.last_detection_at,
+          decodingErrors: camera.health_details.decoding_errors,
+        }
+      : undefined,
   };
 }
 
@@ -247,6 +274,31 @@ export function registerPropertyCamera(propertyId: number, payload: CameraRegist
   return request<ApiCamera>(`/properties/${propertyId}/cameras`, {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export function reconnectPropertyCamera(propertyId: number, cameraId: string): Promise<{
+  camera_id: number;
+  frigate_camera_name: string;
+  reconnected: boolean;
+  connection_state: string;
+  reconnection_attempts: number;
+  message: string;
+}> {
+  return request(`/properties/${propertyId}/cameras/${encodeURIComponent(cameraId)}/reconnect`, {
+    method: 'POST',
+  });
+}
+
+export function deletePropertyCamera(propertyId: number, cameraId: string): Promise<{
+  camera_id: number;
+  frigate_camera_name: string;
+  deleted: boolean;
+  frigate_updated: boolean;
+  message: string;
+}> {
+  return request(`/properties/${propertyId}/cameras/${encodeURIComponent(cameraId)}`, {
+    method: 'DELETE',
   });
 }
 

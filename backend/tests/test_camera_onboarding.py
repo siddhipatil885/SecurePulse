@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from cryptography.fernet import Fernet
+from unittest.mock import patch
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
@@ -18,6 +19,7 @@ from app.core.reporter_auth import hash_password
 from app.database.base import Base
 from app.main import app
 from app.models import Property, PropertyMembership, User
+from app.schemas.camera import CameraValidationResponse
 from app.services.camera_credentials import (
     decrypt_camera_credentials,
     encrypt_camera_credentials,
@@ -287,3 +289,91 @@ async def test_camera_onboarding_apis_enforce_auth_and_update_frigate_without_le
     assert ice_servers[0] == {"urls": "stun:stun.example.test:3478"}
     assert ice_servers[1]["urls"] == "turns:turn.example.test:5349"
     assert ice_servers[1]["username"] == "turn-user"
+
+    # Reconnect and remove camera without affecting existing cameras on the property.
+    cam_id = body["id"]
+    with patch(
+        "app.services.camera_service.validate_camera_stream",
+        return_value=CameraValidationResponse(
+            reachable=True,
+            authenticated=True,
+            frame_captured=False,
+            sanitized_rtsp_url="rtsp://192.168.1.90:554/stream1",
+            message="Camera stream validated successfully.",
+        ),
+    ):
+        reconn = await client.post(
+            f"{ROOT}/properties/1/cameras/{cam_id}/reconnect",
+            headers={"X-Dashboard-Request": "1"},
+        )
+    assert reconn.status_code == 200
+    reconn_body = reconn.json()
+    assert reconn_body["reconnected"] is True
+    assert reconn_body["reconnection_attempts"] >= 1
+    assert "super-secret-pass" not in str(reconn_body)
+
+    deleted = await client.delete(
+        f"{ROOT}/properties/1/cameras/{cam_id}",
+        headers={"X-Dashboard-Request": "1"},
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert deleted.json()["frigate_updated"] is True
+
+    parsed_after_delete = yaml.safe_load(frigate_yml.read_text(encoding="utf-8"))
+    assert "front_door" in parsed_after_delete["cameras"]
+    assert "prop1_main_counter" not in parsed_after_delete["cameras"]
+
+
+@pytest.mark.asyncio
+async def test_camera_health_details_tracks_recovery_and_redacts_credentials() -> None:
+    from types import SimpleNamespace
+    from app.services.camera_health import camera_health_details, clear_health_cache
+    from app.services.camera_validation import _redact_credentials
+
+    assert _redact_credentials(
+        "rtsp://admin:my-secret-pw@192.168.1.55:554/h264 failed",
+        username="admin",
+        password="my-secret-pw",
+    ) == "rtsp://***@192.168.1.55:554/h264 failed"
+
+    clear_health_cache()
+    cams = [
+        SimpleNamespace(id=1, frigate_camera_name="front_door", enabled=True),
+        SimpleNamespace(id=2, frigate_camera_name="laptop_camera", enabled=True),
+        SimpleNamespace(id=3, frigate_camera_name="disabled_cam", enabled=False),
+    ]
+    settings = SimpleNamespace(
+        frigate_url="http://frigate:5000",
+        frigate_username="",
+        frigate_password="",
+        frigate_verify_ssl=False,
+    )
+
+    with patch(
+        "app.services.camera_health._fetch_frigate_camera_stats",
+        side_effect=[
+            {"front_door": {"camera_fps": 5.0, "process_fps": 2.0, "detection_enabled": 1}, "laptop_camera": {"camera_fps": 5.0, "process_fps": 2.5, "detection_enabled": 1}},
+            {"front_door": {"camera_fps": 0.0, "process_fps": 0.0, "detection_enabled": 1}, "laptop_camera": {"camera_fps": 5.0, "process_fps": 2.5, "detection_enabled": 1}},
+            {"front_door": {"camera_fps": 5.1, "process_fps": 2.1, "detection_enabled": 1}, "laptop_camera": {"camera_fps": 5.0, "process_fps": 2.5, "detection_enabled": 1}},
+        ],
+    ):
+        s1 = await camera_health_details(cams, settings)
+        assert s1[1]["connection_state"] == "online"
+        assert s1[1]["stream_available"] is True
+        assert s1[1]["reconnection_attempts"] == 0
+        assert s1[2]["connection_state"] == "online"
+        assert s1[3]["connection_state"] == "disabled"
+
+        s2 = await camera_health_details(cams, settings)
+        assert s2[1]["connection_state"] == "reconnecting"
+        assert s2[1]["stream_available"] is False
+        assert s2[1]["reconnection_attempts"] == 1
+        assert s2[1]["decoding_errors"] == 1
+        assert s2[2]["connection_state"] == "online"
+
+        s3 = await camera_health_details(cams, settings)
+        assert s3[1]["connection_state"] == "online"
+        assert s3[1]["stream_available"] is True
+        assert s3[1]["reconnection_attempts"] == 1
+        assert s3[1]["last_successful_frame_at"] is not None

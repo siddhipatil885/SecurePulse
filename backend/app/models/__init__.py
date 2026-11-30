@@ -9,6 +9,7 @@ from app.models.track import Track
 from app.models.alert import Alert
 from app.models.tenancy import Property, PropertyMembership, User
 from app.models.marshal_onboarding import MarshalOnboarding
+from app.models.mqtt_inbox import MQTTEventInbox
 from app.models.operations import (
     Assignment,
     AssignmentEvent,
@@ -33,6 +34,7 @@ __all__ = [
     "Alert", "Assignment", "AssignmentEvent", "AuditRecord", "Camera", "CameraHealthObservation", "Evidence",
     "IncidentStatusHistory", "MarshalAvailability", "MarshalLocationHistory", "MarshalEvidence", "MarshalProfile", "MarshalOnboarding", "NotificationAttempt",
     "AssignmentMessage",
+    "MQTTEventInbox",
     "NotificationOutbox", "NotificationPreference", "Property", "PropertyMembership",
     "SecurityEvent", "UserDeviceToken",
     "ReporterIncident", "ReporterIncidentEvidence", "ReporterIncidentTimeline",

@@ -6,6 +6,22 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+class CameraHealthSnapshot(BaseModel):
+    camera_id: int
+    frigate_camera_name: str
+    connection_state: str
+    stream_available: bool
+    camera_fps: float | None = None
+    process_fps: float | None = None
+    detection_fps: float | None = None
+    detection_enabled: bool | None = None
+    last_successful_frame_at: datetime | None = None
+    reconnection_attempts: int = 0
+    last_detection_at: datetime | None = None
+    decoding_errors: int = 0
+    observed_at: datetime | None = None
+
+
 class CameraResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -23,6 +39,7 @@ class CameraResponse(BaseModel):
     has_credentials: bool = False
     health_status: str | None = None
     health_observed_at: datetime | None = None
+    health_details: CameraHealthSnapshot | None = None
     created_at: datetime | None
     updated_at: datetime | None
 
@@ -94,3 +111,21 @@ class CameraUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     location: str | None = Field(default=None, max_length=512)
     enabled: bool | None = None
+
+
+class CameraDeleteResponse(BaseModel):
+    camera_id: int
+    frigate_camera_name: str
+    deleted: bool
+    frigate_updated: bool
+    message: str
+
+
+class CameraReconnectResponse(BaseModel):
+    camera_id: int
+    frigate_camera_name: str
+    reconnected: bool
+    connection_state: str
+    reconnection_attempts: int
+    validation: CameraValidationResponse | None = None
+    message: str

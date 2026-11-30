@@ -201,3 +201,59 @@ async def rollback_camera_in_frigate(
     if isinstance(go2rtc, dict) and isinstance(go2rtc.get("streams"), dict):
         go2rtc["streams"].pop(frigate_camera_name, None)
     _atomic_write_yaml(config_path, doc)
+
+
+async def remove_camera_from_frigate(
+    frigate_camera_name: str,
+    settings: Settings,
+) -> tuple[bool, Path | None]:
+    """Safely remove one camera from Frigate config with backup and rollback support."""
+    camera_key = validate_frigate_camera_name(frigate_camera_name)
+    config_path = resolve_frigate_config_path(settings)
+    if not config_path.is_file():
+        return False, None
+
+    try:
+        doc = _validate_frigate_doc(yaml.safe_load(config_path.read_text(encoding="utf-8")))
+    except (OSError, yaml.YAMLError, ValueError) as error:
+        raise ApplicationError(
+            "FRIGATE_CONFIG_INVALID",
+            f"Existing Frigate configuration could not be validated: {error}",
+            500,
+        ) from None
+
+    in_cameras = camera_key in doc["cameras"]
+    go2rtc = doc.get("go2rtc")
+    in_streams = isinstance(go2rtc, dict) and isinstance(go2rtc.get("streams"), dict) and camera_key in go2rtc["streams"]
+    if not in_cameras and not in_streams:
+        return False, None
+
+    backup_path = config_path.with_name(
+        f"{config_path.name}.bak.{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+    )
+    shutil.copy2(config_path, backup_path)
+    doc["cameras"].pop(camera_key, None)
+    if in_streams:
+        go2rtc["streams"].pop(camera_key, None)
+    try:
+        _atomic_write_yaml(config_path, doc)
+        if settings.frigate_auto_reload:
+            base_url = settings.frigate_url.rstrip("/")
+            async with httpx.AsyncClient(timeout=10.0, verify=settings.frigate_verify_ssl, trust_env=False) as client:
+                if settings.frigate_username and settings.frigate_password:
+                    login = await client.post(
+                        f"{base_url}/api/login",
+                        json={"user": settings.frigate_username, "password": settings.frigate_password},
+                    )
+                    login.raise_for_status()
+                restart = await client.post(f"{base_url}/api/restart")
+                restart.raise_for_status()
+    except Exception as error:
+        logger.error("Frigate camera removal failed for %s; rolling back configuration: %s", camera_key, type(error).__name__)
+        shutil.copy2(backup_path, config_path)
+        raise ApplicationError(
+            "FRIGATE_RELOAD_FAILED",
+            "Failed to remove camera from Frigate; previous configuration was restored.",
+            502,
+        ) from None
+    return True, backup_path

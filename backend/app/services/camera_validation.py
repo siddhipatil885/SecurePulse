@@ -144,13 +144,27 @@ def _parse_sdp_video_info(sdp: bytes) -> tuple[bool, str | None, str | None, int
     return has_video, codec, resolution, width, height
 
 
+def _redact_credentials(text: str, username: str | None = None, password: str | None = None) -> str:
+    """Strip any embedded RTSP credentials or explicit secret values from diagnostics."""
+    redacted = re.sub(r"(rtsps?://)([^/@\s]+)@", r"\1***@", text, flags=re.IGNORECASE)
+    if password:
+        redacted = redacted.replace(password, "***")
+    if username:
+        redacted = redacted.replace(f"{username}:", "***:")
+    return redacted
+
+
 def _capture_preview_with_ffmpeg(
     authenticated_url: str,
+    sanitized_url: str,
     timeout: float,
-) -> tuple[bytes | None, str | None, int | None, int | None, float | None]:
+    username: str | None = None,
+    password: str | None = None,
+) -> tuple[bytes | None, str | None, int | None, int | None, float | None, str | None]:
     """Capture one decoded JPEG frame and inspect stream metadata via ffprobe/ffmpeg if present."""
     if not shutil.which("ffmpeg"):
-        return None, None, None, None, None
+        logger.warning("ffmpeg binary is unavailable; skipping frame capture for %s", sanitized_url)
+        return None, None, None, None, None, "FFMPEG_UNAVAILABLE"
     codec = None
     width = None
     height = None
@@ -191,8 +205,10 @@ def _capture_preview_with_ffmpeg(
                         num, den = raw_fps.split("/", 1)
                         if num.isdigit() and den.isdigit() and int(den) > 0:
                             fps = round(int(num) / int(den), 2)
-        except (OSError, subprocess.SubprocessError, ValueError):
-            pass
+        except subprocess.TimeoutExpired:
+            logger.warning("ffprobe timed out for %s", sanitized_url)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            logger.warning("ffprobe failed for %s: %s", sanitized_url, type(error).__name__)
 
     try:
         frame = subprocess.run(
@@ -217,10 +233,21 @@ def _capture_preview_with_ffmpeg(
             timeout=min(timeout + 3.0, 12.0),
         )
         if frame.returncode == 0 and frame.stdout:
-            return frame.stdout, codec, width, height, fps
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return None, codec, width, height, fps
+            return frame.stdout, codec, width, height, fps, None
+        stderr_hint = _redact_credentials(
+            (frame.stderr or b"").decode("utf-8", errors="ignore").strip(),
+            username=username,
+            password=password,
+        )
+        if stderr_hint:
+            logger.warning("ffmpeg preview capture failed for %s: %s", sanitized_url, stderr_hint[:200])
+        return None, codec, width, height, fps, "PREVIEW_CAPTURE_FAILED"
+    except subprocess.TimeoutExpired:
+        logger.warning("ffmpeg preview capture timed out for %s", sanitized_url)
+        return None, codec, width, height, fps, "PREVIEW_CAPTURE_TIMEOUT"
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning("ffmpeg preview capture error for %s: %s", sanitized_url, type(error).__name__)
+        return None, codec, width, height, fps, "PREVIEW_CAPTURE_FAILED"
 
 
 def validate_camera_stream(
@@ -296,10 +323,15 @@ def validate_camera_stream(
         preview_b64 = None
         frame_captured = False
         fps = None
+        preview_error = None
         if capture_preview:
             auth_url = build_authenticated_rtsp_url(sanitized_url, eff_user, eff_pass)
-            jpeg, probe_codec, probe_w, probe_h, probe_fps = _capture_preview_with_ffmpeg(
-                auth_url, timeout_seconds
+            jpeg, probe_codec, probe_w, probe_h, probe_fps, preview_error = _capture_preview_with_ffmpeg(
+                auth_url,
+                sanitized_url,
+                timeout_seconds,
+                username=eff_user,
+                password=eff_pass,
             )
             if probe_codec:
                 codec = probe_codec
@@ -312,6 +344,10 @@ def validate_camera_stream(
                 frame_captured = True
                 preview_b64 = base64.b64encode(jpeg).decode("ascii")
 
+        message = "Camera stream validated successfully."
+        if capture_preview and not frame_captured and preview_error:
+            message = "RTSP stream authenticated, but preview frame capture failed or timed out."
+
         return CameraValidationResponse(
             reachable=True,
             authenticated=True,
@@ -323,7 +359,8 @@ def validate_camera_stream(
             height=height,
             fps=fps,
             preview_jpeg_base64=preview_b64,
-            message="Camera stream validated successfully.",
+            error_code=preview_error if (capture_preview and not frame_captured) else None,
+            message=message,
         )
     except (OSError, TimeoutError, ValueError) as error:
         logger.warning("RTSP validation failed for %s: %s", sanitized_url, type(error).__name__)

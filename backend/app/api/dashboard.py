@@ -24,7 +24,9 @@ from app.core.reporter_auth import get_reporter, hash_password, issue_token, req
 from app.database.database import get_session_factory
 from app.models import Property, PropertyMembership, User, SecurityEvent
 from app.schemas.camera import (
+    CameraDeleteResponse,
     CameraDiscoveryRequest,
+    CameraReconnectResponse,
     CameraRegisterRequest,
     CameraResponse,
     CameraUpdateRequest,
@@ -368,6 +370,29 @@ async def update_property_camera(
 ):
     _require_camera_admin(principal)
     return await service.update_camera(camera_id, body, property_ids=principal.property_ids)
+
+
+@router.post("/properties/{property_id}/cameras/{camera_id}/reconnect", response_model=CameraReconnectResponse)
+async def reconnect_property_camera(
+    camera_id: int,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.reconnect_camera(camera_id, property_ids=principal.property_ids)
+
+
+@router.delete("/properties/{property_id}/cameras/{camera_id}", response_model=CameraDeleteResponse)
+async def delete_property_camera(
+    camera_id: int,
+    remove_from_frigate: bool = Query(True),
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.remove_camera(
+        camera_id, property_ids=principal.property_ids, remove_from_frigate=remove_from_frigate
+    )
 
 
 @router.websocket("/properties/{property_id}/stream")
