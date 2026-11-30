@@ -115,6 +115,27 @@ class Settings(BaseSettings):
     mqtt_reconnect_max_delay: int = Field(
         default=30, ge=1, validation_alias="MQTT_RECONNECT_MAX_DELAY"
     )
+    mqtt_qos: int = Field(default=1, ge=0, le=2, validation_alias="MQTT_QOS")
+    mqtt_clean_session: bool = Field(default=False, validation_alias="MQTT_CLEAN_SESSION")
+    mqtt_manual_ack: bool = Field(default=True, validation_alias="MQTT_MANUAL_ACK")
+    mqtt_inbox_max_retries: int = Field(
+        default=5, ge=1, le=50, validation_alias="MQTT_INBOX_MAX_RETRIES"
+    )
+    mqtt_inbox_retry_base_delay: float = Field(
+        default=1.0, ge=0.1, validation_alias="MQTT_INBOX_RETRY_BASE_DELAY"
+    )
+    mqtt_inbox_retry_max_delay: float = Field(
+        default=60.0, ge=1.0, validation_alias="MQTT_INBOX_RETRY_MAX_DELAY"
+    )
+    mqtt_inbox_batch_size: int = Field(
+        default=50, ge=1, le=500, validation_alias="MQTT_INBOX_BATCH_SIZE"
+    )
+    mqtt_inbox_poll_interval_seconds: float = Field(
+        default=0.5, ge=0.05, validation_alias="MQTT_INBOX_POLL_INTERVAL_SECONDS"
+    )
+    mqtt_inbox_lease_timeout_seconds: int = Field(
+        default=300, ge=10, le=86400, validation_alias="MQTT_INBOX_LEASE_TIMEOUT_SECONDS"
+    )
     frigate_event_cooldown_seconds: float = Field(
         default=30.0, ge=0, validation_alias="FRIGATE_EVENT_COOLDOWN_SECONDS"
     )

@@ -1,7 +1,8 @@
 """Frigate MQTT adapter and payload parser."""
 
-import json
+import asyncio
 import hashlib
+import json
 import logging
 import math
 from collections.abc import Callable
@@ -181,20 +182,34 @@ class FrigateClient:
 
     def __init__(
         self,
-        on_detection: Callable[[DetectionEvent], None],
+        on_detection: Callable[[DetectionEvent], None] | None = None,
         settings: Settings | None = None,
         parser: FrigateEventParser | None = None,
+        inbox_persister: Callable[[str, bytes], Any] | None = None,
+        loop: asyncio.AbstractEventLoop | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self.on_detection = on_detection
         self.parser = parser or FrigateEventParser()
-        client_kwargs: dict[str, Any] = {"client_id": self.settings.mqtt_client_id}
-        # Paho MQTT 2.x deprecates callback API v1.  Keep the fallback for
-        # the project's supported 1.x releases, which do not expose this
-        # enum yet.
+        self.inbox_persister = inbox_persister
+        self.loop = loop
+
+        client_kwargs: dict[str, Any] = {
+            "client_id": self.settings.mqtt_client_id,
+            "clean_session": self.settings.mqtt_clean_session,
+        }
+        # Paho MQTT 2.x deprecates callback API v1. Keep the fallback for
+        # the project's supported 1.x releases, which do not expose this enum.
         if hasattr(mqtt, "CallbackAPIVersion"):
             client_kwargs["callback_api_version"] = mqtt.CallbackAPIVersion.VERSION2
+            client_kwargs["manual_ack"] = self.settings.mqtt_manual_ack
         self.client = mqtt.Client(**client_kwargs)
+        if hasattr(self.client, "manual_ack_set") and self.settings.mqtt_manual_ack:
+            try:
+                self.client.manual_ack_set(True)
+            except Exception:
+                pass
+
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
@@ -246,8 +261,15 @@ class FrigateClient:
     ) -> None:
         if reason_code == 0:
             self._connected = True
-            client.subscribe(self.settings.frigate_mqtt_topic, qos=0)
-            logger.info("Connected to Frigate MQTT")
+            client.subscribe(self.settings.frigate_mqtt_topic, qos=self.settings.mqtt_qos)
+            logger.info(
+                "Connected to Frigate MQTT",
+                extra={
+                    "qos": self.settings.mqtt_qos,
+                    "client_id": self.settings.mqtt_client_id,
+                    "clean_session": self.settings.mqtt_clean_session,
+                },
+            )
         else:
             logger.warning(
                 "Frigate MQTT connection rejected",
@@ -263,7 +285,6 @@ class FrigateClient:
         properties: Any = None,
     ) -> None:
         self._connected = False
-        # API v1 supplies only ``rc``; API v2 supplies flags and reason code.
         result_code = (
             disconnect_flags_or_reason_code
             if reason_code is None
@@ -276,13 +297,85 @@ class FrigateClient:
             )
 
     def _on_message(self, client: mqtt.Client, userdata: Any, message: MQTTMessage) -> None:
+        self.last_event_at = datetime.now(timezone.utc)
+
+        def _send_manual_ack() -> None:
+            if self.settings.mqtt_manual_ack and hasattr(client, "ack"):
+                try:
+                    if isinstance(getattr(message, "mid", None), int) and isinstance(getattr(message, "qos", None), int):
+                        client.ack(message.mid, message.qos)
+                    else:
+                        client.ack(message)
+                except TypeError:
+                    if hasattr(message, "mid") and hasattr(message, "qos"):
+                        client.ack(message.mid, message.qos)
+                    else:
+                        raise
+                except Exception:
+                    logger.exception("Failed to send manual MQTT PUBACK")
+
+        if self.inbox_persister is not None:
+            persisted_or_ack = False
+            try:
+                if asyncio.iscoroutinefunction(self.inbox_persister):
+                    try:
+                        running_loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        running_loop = None
+
+                    if running_loop is not None and running_loop is self.loop:
+                        task = self.loop.create_task(
+                            self.inbox_persister(message.topic, message.payload)
+                        )
+                        def _ack_when_done(t: asyncio.Task[Any]) -> None:
+                            try:
+                                if t.result():
+                                    _send_manual_ack()
+                            except Exception:
+                                pass
+                        task.add_done_callback(_ack_when_done)
+                        return
+                    elif self.loop is not None and self.loop.is_running():
+                        future = asyncio.run_coroutine_threadsafe(
+                            self.inbox_persister(message.topic, message.payload),
+                            self.loop,
+                        )
+                        persisted_or_ack = future.result(timeout=15.0)
+                    else:
+                        persisted_or_ack = asyncio.run(
+                            self.inbox_persister(message.topic, message.payload)
+                        )
+                else:
+                    persisted_or_ack = bool(self.inbox_persister(message.topic, message.payload))
+            except Exception as error:
+                self.delivery_failure_count += 1
+                logger.error(
+                    "Inbox persistence failed; message will not be acknowledged",
+                    extra={"topic": message.topic, "error": str(error)},
+                    exc_info=True,
+                )
+                return
+
+            if persisted_or_ack:
+                _send_manual_ack()
+            return
+
+        # Legacy fallback when inbox_persister is not configured
         try:
             detection = self.parser.parse(message.payload)
-            self.last_event_at = datetime.now(timezone.utc)
-            self.on_detection(detection)
+            if self.on_detection:
+                self.on_detection(detection)
+            _send_manual_ack()
+        except Exception:
+                    pass
         except (FrigatePayloadError, ValueError) as error:
             self.invalid_message_count += 1
             logger.warning("Rejected malformed Frigate event", extra={"error": str(error)})
+            if self.settings.mqtt_manual_ack and hasattr(client, "ack"):
+                try:
+                    client.ack(message)
+                except Exception:
+                    pass
         except Exception:
             self.delivery_failure_count += 1
             logger.exception("Failed to deliver Frigate detection")

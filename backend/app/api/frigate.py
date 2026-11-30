@@ -1,7 +1,7 @@
 """Proxy Frigate camera media and WebRTC signaling."""
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.core.auth import Principal, require_scope
 from app.core.config import get_settings
@@ -146,3 +146,79 @@ async def proxy_webrtc(camera, request: Request) -> Response:
         media_type=response.headers.get("content-type", "application/sdp"),
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get("/mqtt-metrics", summary="Return MQTT reliable ingestion and inbox metrics")
+async def get_mqtt_metrics(
+    principal: Principal = Depends(require_scope("read")),
+) -> dict[str, object]:
+    """Expose MQTT metrics and inbox backlog to authenticated principals."""
+    _ = principal
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        return {"status": "inbox_service_inactive", "metrics": {}}
+
+    metrics = _mqtt_inbox_service.metrics.to_dict()
+    inbox_counts = await _mqtt_inbox_service.get_inbox_counts()
+    return {
+        "status": "active",
+        "metrics": metrics,
+        "inbox_counts": inbox_counts,
+    }
+
+
+@router.post("/inbox/{inbox_id}/replay", summary="Replay a specific dead-letter event")
+async def replay_dead_letter_event(
+    inbox_id: int,
+    principal: Principal = Depends(require_scope("admin")),
+) -> dict[str, object]:
+    """Admin-only replay of a dead-letter event with property scoping."""
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        raise HTTPException(status_code=503, detail="MQTT inbox service is inactive")
+
+    item = await _mqtt_inbox_service.get_item(inbox_id)
+    if item is None or item.status != "DEAD_LETTER":
+        raise HTTPException(
+            status_code=404,
+            detail=f"Dead-letter event {inbox_id} not found or not in DEAD_LETTER status",
+        )
+
+    if principal.property_ids is not None:
+        if item.property_id is None or item.property_id not in principal.property_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Not authorized to replay events for this property",
+            )
+
+    replayed = await _mqtt_inbox_service.replay_dead_letter(inbox_id)
+    if not replayed:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Dead-letter event {inbox_id} not found or not in DEAD_LETTER status",
+        )
+    return {"status": "ok", "message": f"Event {inbox_id} scheduled for replay"}
+
+
+@router.post("/inbox/replay-dead-letters", summary="Replay all dead-letter events")
+async def replay_all_dead_letters(
+    property_id: int | None = Query(None, description="Optional property ID filter"),
+    principal: Principal = Depends(require_scope("admin")),
+) -> dict[str, object]:
+    """Admin-only batch replay of dead-letter events with property scoping."""
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        raise HTTPException(status_code=503, detail="MQTT inbox service is inactive")
+
+    if principal.property_ids is not None:
+        if property_id is not None and property_id not in principal.property_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Not authorized to replay events for this property",
+            )
+        target_property_ids = [property_id] if property_id is not None else list(principal.property_ids)
+    else:
+        target_property_ids = [property_id] if property_id is not None else None
+
+    count = await _mqtt_inbox_service.replay_all_dead_letters(property_ids=target_property_ids)
+    return {"status": "ok", "replayed_count": count}
