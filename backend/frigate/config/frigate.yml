@@ -11,6 +11,7 @@ go2rtc:
   webrtc:
     candidates:
       - "127.0.0.1:18556"
+      - "stun:coturn:3478"
   streams:
     front_door: "{FRIGATE_RTSP_URL}"
     laptop_camera: "rtsp://mediamtx:8554/webcam"
