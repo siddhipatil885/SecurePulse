@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Text } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 import * as ImagePicker from 'expo-image-picker';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../auth/AuthProvider';

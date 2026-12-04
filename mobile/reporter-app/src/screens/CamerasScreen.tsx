@@ -1,4 +1,5 @@
-import { Text, View } from 'react-native';
+import { View } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 import { router } from 'expo-router';
 import { useCameras } from '../api/queries';
 import { useAuth } from '../auth/AuthProvider';

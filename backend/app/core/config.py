@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     routing_base_url: str = Field(default="", validation_alias="ROUTING_BASE_URL")
     routing_timeout_seconds: float = Field(default=2.0, gt=0, le=10, validation_alias="ROUTING_TIMEOUT_SECONDS")
     app_name: str = Field(default="EDI-SecurePulse", validation_alias="APP_NAME")
-    app_env: Literal["development", "production"] = Field(
+    app_env: Literal["development", "staging", "production"] = Field(
         default="development", validation_alias="APP_ENV"
     )
     host: str = Field(default="0.0.0.0", validation_alias="HOST")
@@ -90,6 +90,9 @@ class Settings(BaseSettings):
     reporter_evidence_min_free_bytes: int = Field(default=1_000_000_000, ge=0, validation_alias="REPORTER_EVIDENCE_MIN_FREE_BYTES")
     mutation_rate_limit_per_minute: int = Field(
         default=30, ge=1, validation_alias="MUTATION_RATE_LIMIT_PER_MINUTE"
+    )
+    sos_rate_signal_per_minute: int = Field(
+        default=5, ge=1, validation_alias="SOS_RATE_SIGNAL_PER_MINUTE"
     )
     jwt_secret: str = Field(default="", validation_alias="JWT_SECRET")
     jwt_algorithm: Literal["HS256", "HS384", "HS512"] = Field(
@@ -167,20 +170,20 @@ class Settings(BaseSettings):
             raise ValueError("MQTT_USERNAME and MQTT_PASSWORD must be configured together")
         if self.auth_enabled and len(self.jwt_secret) < 32:
             raise ValueError("JWT_SECRET must contain at least 32 characters when authentication is enabled")
-        if self.app_env == "production" and not self.auth_enabled:
-            raise ValueError("AUTH_ENABLED must be true in production")
-        if self.app_env == "production" and self.dispatch_notification_provider == "recording-fake":
+        if self.app_env in {"staging", "production"} and not self.auth_enabled:
+            raise ValueError("AUTH_ENABLED must be true in staging and production")
+        if self.app_env in {"staging", "production"} and self.dispatch_notification_provider == "recording-fake":
             raise ValueError("The recording fake notification provider is development-only")
         if self.dispatch_notification_provider == "routing" and (
             bool(self.twilio_account_sid) != bool(self.twilio_auth_token)
         ):
             raise ValueError("TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN must be configured together")
-        if self.app_env == "production" and not self.database_url:
-            raise ValueError("DATABASE_URL must be configured in production")
+        if self.app_env in {"staging", "production"} and not self.database_url:
+            raise ValueError("DATABASE_URL must be configured in staging and production")
         if not self.parsed_cors_origins:
             raise ValueError("CORS_ORIGINS must contain at least one origin")
-        if self.app_env == "production" and "*" in self.parsed_cors_origins:
-            raise ValueError("Wildcard CORS origins are not allowed in production")
+        if self.app_env in {"staging", "production"} and "*" in self.parsed_cors_origins:
+            raise ValueError("Wildcard CORS origins are not allowed in staging or production")
         return self
 
     @property

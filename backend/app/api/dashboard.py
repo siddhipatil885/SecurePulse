@@ -34,7 +34,7 @@ from app.schemas.camera import (
 )
 from app.schemas.event import EventPage, EventResponse
 from app.schemas.incident import IncidentCommand, IncidentHistoryResponse, EvidenceResponse
-from app.schemas.reporter import LoginRequest
+from app.schemas.reporter import LoginRequest, LanguagePreferenceUpdate
 from app.services.camera_service import CameraService
 from app.services.event_service import EventService
 from app.services.incident_service import IncidentService
@@ -138,8 +138,17 @@ async def profile(user: User, session: AsyncSession):
         PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True), Property.active.is_(True),
         PropertyMembership.role.in_(["owner", "dispatcher", "reporter"])).order_by(Property.id))).all()
     return {"id": user.id, "name": user.display_name, "email": user.email,
+            "preferred_language": user.preferred_language or "en",
             "properties": [{"id": item.id, "name": item.name, "address": item.address, "latitude": item.latitude, "longitude": item.longitude, "role": role}
                            for item, role in rows]}
+
+
+@router.put("/auth/language")
+async def update_language(body: LanguagePreferenceUpdate, user: User = Depends(current_user),
+                          session: AsyncSession = Depends(get_session)):
+    user.preferred_language = body.language
+    await session.commit()
+    return await profile(user, session)
 
 
 @router.get("/config")

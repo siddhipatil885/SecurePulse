@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { LocalizedText as Text, LocalizedTextInput as TextInput } from './localization';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as SecureStore from 'expo-secure-store';
@@ -12,11 +13,12 @@ import { EvidencePhoto, type Evidence } from './EvidencePhoto';
 import { Onboarding } from './Onboarding';
 import { registerMarshalPush, unregisterMarshalPush } from './push';
 import { startActiveLocationTracking, stopActiveLocationTracking } from './activeLocation';
+import { LanguageBoot, LanguagePicker, speakEmergency, useLanguage } from './localization';
 
 type Workspace = { property_id: number; property_name: string; service_area: string | null; on_duty: boolean; available: boolean; verification_status: string };
 type TeamMember = { assignment_id: number; marshal_profile_id: number; name: string | null; status: string; role: string | null };
 type NearbyMarshal = { marshal_profile_id: number; name: string | null; distance_m: number | null };
-type Job = { id: number; property_name: string; status: string; version: number; incident_type: string; severity: string | null; description: string | null; address: string | null; latitude: number | null; longitude: number | null; expires_at: string; team_key?: string | null; team_role?: string | null; team?: TeamMember[]; evidence?: Evidence[]; timeline?: { id: number; status: string; note: string | null; at: string }[] };
+type Job = { id: number; property_name: string; status: string; version: number; incident_type: string; severity: string | null; description: string | null; address: string | null; latitude: number | null; longitude: number | null; expires_at: string; required_capabilities?: string[]; team_key?: string | null; team_role?: string | null; team?: TeamMember[]; evidence?: Evidence[]; timeline?: { id: number; status: string; note: string | null; at: string }[] };
 type ChatMessage = { id: number; sender: string; body: string; created_at: string; mine: boolean };
 type Session = { access_token: string; expires_at: string };
 const origin = process.env.EXPO_PUBLIC_SERVER_URL?.trim().replace(/\/+$/, '');
@@ -30,10 +32,11 @@ function Button({ label, onPress, secondary = false, disabled = false }: { label
 }
 
 export default function App() {
-  return <SafeAreaProvider><SafeAreaView style={s.safe}><StatusBar style="dark" /><Marshal /></SafeAreaView></SafeAreaProvider>;
+  return <SafeAreaProvider><LanguageBoot /><SafeAreaView style={s.safe}><StatusBar style="dark" /><Marshal /></SafeAreaView></SafeAreaProvider>;
 }
 
 function Marshal() {
+  const [language] = useLanguage();
   const [session, setSession] = useState<Session | null>(null);
   const [restoring, setRestoring] = useState(true);
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
@@ -66,6 +69,7 @@ function Marshal() {
   const selectedRef = useRef<number | null>(null);
   const historyPageRef = useRef(1);
   const refreshRevision = useRef(0);
+  const spokenNotificationIds = useRef(new Set<string>());
   tokenRef.current = session?.access_token ?? null;
   selectedRef.current = selected?.id ?? null;
   historyPageRef.current = historyPage;
@@ -158,6 +162,11 @@ function Marshal() {
     void registerMarshalPush(origin, session.access_token)
       .then(() => setPushMessage('Urgent assignment alerts are enabled on this phone.'))
       .catch(error => setPushMessage(error instanceof Error ? error.message : 'Assignment alerts could not be enabled.'));
+    const tokenRefresh = Notifications.addPushTokenListener(() => {
+      void registerMarshalPush(origin, session.access_token)
+        .then(() => setPushMessage('Assignment alert registration refreshed.'))
+        .catch(error => setPushMessage(error instanceof Error ? error.message : 'Assignment alert registration could not be refreshed.'));
+    });
     const handleResponse = (response: Notifications.NotificationResponse) => {
       const assignmentId = Number(response.notification.request.content.data?.assignment_id);
       if (!Number.isInteger(assignmentId) || assignmentId <= 0) { void refresh(); return; }
@@ -169,13 +178,21 @@ function Marshal() {
         } catch { void refresh(); }
       })();
     };
-    const received = Notifications.addNotificationReceivedListener(() => { void refresh(); });
+    const received = Notifications.addNotificationReceivedListener(notification => {
+      void refresh();
+      const data = notification.request.content.data;
+      const identifier = notification.request.identifier;
+      if (data?.notification_type === 'marshal_assignment' && !spokenNotificationIds.current.has(identifier)) {
+        spokenNotificationIds.current.add(identifier);
+        void speakEmergency('new_assignment', language);
+      }
+    });
     const response = Notifications.addNotificationResponseReceivedListener(handleResponse);
     void Notifications.getLastNotificationResponseAsync().then(last => {
       if (last) { handleResponse(last); void Notifications.clearLastNotificationResponseAsync(); }
     }).catch(() => undefined);
-    return () => { received.remove(); response.remove(); };
-  }, [session]);
+    return () => { tokenRefresh.remove(); received.remove(); response.remove(); };
+  }, [session, language]);
 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
 
@@ -236,6 +253,7 @@ function Marshal() {
   async function signIn() {
     const next = await request('auth/login', { email: email.trim().toLowerCase(), password }, null);
     await request('marshal/workspace', undefined, next.access_token);
+    await request('reporter/language', { language }, next.access_token, 'PUT').catch(() => undefined);
     await SecureStore.setItemAsync(storageKey, JSON.stringify({ origin, session: next }));
     generation.current++; setSession(next); setPassword('');
   }
@@ -322,6 +340,7 @@ function Marshal() {
   if (restoring) return <View style={s.center}><ActivityIndicator color="#E65324" /><Text style={s.muted}>Restoring your session…</Text></View>;
   if (!session) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.login}>
     <View style={s.logo}><Text style={s.logoText}>SP</Text></View><Text style={s.eyebrow}>SECUREPULSE • RESPONSE PARTNER</Text>
+    <LanguagePicker />
     <Text style={s.hero}>Ready when{ '\n' }it matters.</Text><Text style={s.subtitle}>Your next response, one clear step at a time.</Text>
     <View style={s.card}><Text style={s.title}>Marshal sign in</Text><Text style={s.muted}>Use the account provided by your dispatcher.</Text>
       <Text style={s.label}>Email address</Text><TextInput style={s.input} accessibilityLabel="Email address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
@@ -342,6 +361,7 @@ function Marshal() {
       <Button secondary label="← Back to jobs" onPress={() => { selectedRef.current = null; setSelected(null); setNote(''); }} />
       <View style={s.darkCard}><Text style={s.darkEyebrow}>RESPONSE #{selected.id}</Text><Text style={s.whiteTitle}>{readable(selected.incident_type)}</Text><Text style={s.white}>{selected.property_name}</Text><Text style={s.pill}>{names[selected.status] ?? selected.status}</Text></View>
       <View style={s.card}><Text style={s.label}>DESTINATION</Text><Text style={s.title}>{selected.address || 'Address not supplied'}</Text><Text style={s.muted}>{selected.description || 'No additional incident details supplied.'}</Text>
+        {selected.required_capabilities?.length ? <Text style={s.label}>Required capabilities: {selected.required_capabilities.join(', ')}</Text> : null}
         <Button secondary label="Open directions ↗" disabled={busy || (!selected.address && selected.latitude === null)} onPress={() => void run(navigate)} /></View>
       {selected.team_key && <View style={s.card}><Text style={s.title}>Response team</Text>{selected.team?.map(member => <View key={member.assignment_id} style={s.timeline}><Text style={s.body}>{member.name || `Marshal ${member.marshal_profile_id}`} · {names[member.status] ?? member.status}</Text>{member.role && <Text style={s.muted}>Task: {member.role}</Text>}</View>)}
         {selected.team?.some(member => member.assignment_id !== selected.id && ['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(member.status)) && <><TextInput accessibilityLabel="Teammate task" value={teamRole} onChangeText={setTeamRole} placeholder="Task, e.g. check the north entrance" placeholderTextColor="#727C76" style={s.input} /><View style={s.gap}>{selected.team.filter(member => member.assignment_id !== selected.id && ['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(member.status)).map(member => <Button key={member.assignment_id} secondary label={`Assign task to ${member.name || 'teammate'}`} disabled={busy || !teamRole.trim()} onPress={() => void run(() => assignTeamRole(member))} />)}</View></>}
@@ -375,7 +395,7 @@ function Marshal() {
     </> : tab === 'history' ? <>
       <Text style={s.subtitle}>A record of your assigned responses.</Text>{history.length ? history.map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />) : <View style={s.card}><Text style={s.title}>No past responses yet</Text><Text style={s.muted}>Completed, declined, expired, and cancelled assignments appear here.</Text></View>}
       {moreHistory && <Button secondary label="Load older responses" disabled={busy} onPress={() => void run(async () => { const page = historyPage + 1; const result = await request(`marshal/assignments?history=true&page=${page}`); setHistory(current => [...current, ...result.items]); setHistoryPage(page); setMoreHistory(result.items.length === 20); })} />}
-    </> : <View style={s.card}><Text style={s.title}>Response partner</Text><Text style={s.body}>{workspace?.property_name}</Text><Text style={s.muted}>This app shows your assigned response work. Contact your dispatcher for access, reassignment, or assistance.</Text><Button secondary label="Personal details & verification" disabled={busy} onPress={() => setShowOnboarding(true)} /><Button secondary label="Sign out" disabled={busy} onPress={() => void run(async () => {
+    </> : <View style={s.card}><Text style={s.title}>Response partner</Text><Text style={s.body}>{workspace?.property_name}</Text><Text style={s.muted}>This app shows your assigned response work. Contact your dispatcher for access, reassignment, or assistance.</Text><LanguagePicker onChange={value => request('reporter/language', { language: value }, session?.access_token, 'PUT').then(() => undefined)} /><Button secondary label="Personal details & verification" disabled={busy} onPress={() => setShowOnboarding(true)} /><Button secondary label="Sign out" disabled={busy} onPress={() => void run(async () => {
       let remoteFailed = false;
       try { if (origin) await unregisterMarshalPush(origin, session.access_token); } catch { remoteFailed = true; }
       try { if (workspace) await duty(false); } catch { remoteFailed = true; }

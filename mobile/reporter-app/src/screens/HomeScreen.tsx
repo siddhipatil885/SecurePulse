@@ -1,4 +1,4 @@
-import { Text } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 import { SOSButton } from '../components/SOSButton';
 import { router } from 'expo-router';
 import { useCameras, useEvents, useSummary } from '../api/queries';

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Text } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useCameras, useDetail, useReviewEvent } from '../api/queries';
 import { Screen } from '../components/Screen';

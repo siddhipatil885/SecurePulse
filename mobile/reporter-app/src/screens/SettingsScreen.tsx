@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Switch, Text, View } from 'react-native';
+import { Switch, View } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 import { api, useAuth } from '../auth/AuthProvider';
 import { serverUrl } from '../config';
 import { Screen } from '../components/Screen';
@@ -7,6 +8,7 @@ import { Notice, ui } from '../components/Content';
 import { isExpoGo, registerPush } from '../notifications';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { useQuery } from '@tanstack/react-query';
+import { LanguagePicker } from '../localization';
 export function SettingsScreen() {
   const { propertyId, state } = useAuth();
   const [testId, setTestId] = useState<number | null>(null);
@@ -48,6 +50,7 @@ export function SettingsScreen() {
     finally { setBusy(false); }
   }
   return <Screen><Text style={ui.title}>Settings</Text>
+    <View style={ui.card}><LanguagePicker onChange={language => api.updateLanguage(language).then(() => undefined)} /></View>
     <Text style={ui.heading}>Notification preferences</Text>
     {([
       ['SECURITY_ALERTS', 'Security alerts'],

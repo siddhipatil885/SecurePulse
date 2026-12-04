@@ -15,6 +15,7 @@ class User(Base):
     subject: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
     email: Mapped[str | None] = mapped_column(String(320), unique=True)
     display_name: Mapped[str | None] = mapped_column(String(255))
+    preferred_language: Mapped[str] = mapped_column(String(8), default="en", nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     password_hash: Mapped[str | None] = mapped_column(String(256))
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

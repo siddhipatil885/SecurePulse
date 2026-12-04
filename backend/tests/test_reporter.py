@@ -80,8 +80,9 @@ async def test_login_profile_scoped_reads_and_redaction(fixture, monkeypatch):
     token = await sign_in(client)
     headers = {"Authorization": f"Bearer {token}"}
     profile = (await client.get("/api/v1/auth/me", headers=headers)).json()
-    assert profile == {"id": 1, "email": "owner@example.test", "name": "Owner",
-                       "properties": [{"id": 1, "name": "First property", "role": "owner"}]}
+    assert profile == {"id": 1, "email": "owner@example.test", "name": "Owner", "preferred_language": "en",
+                       "properties": [{"id": 1, "name": "First property", "role": "owner",
+                                        "address": None, "latitude": None, "longitude": None}]}
     cameras = await client.get("/api/v1/reporter/cameras?property_id=1", headers=headers)
     assert cameras.status_code == 200
     assert [item["id"] for item in cameras.json()] == [1]
@@ -227,6 +228,12 @@ async def test_manual_reports_and_grants_require_current_property_access(fixture
     uploaded = await client.post(f'/api/v1/reporter/incidents/{incident_id}/evidence', headers=headers,
         files={'file': ('photo.jpg', b'\xff\xd8\xff\xe0test', 'image/jpeg')})
     evidence_id = uploaded.json()['evidence'][0]['id']
+    async with factory() as session:
+        from app.models import NotificationOutbox
+        evidence_notice = await session.scalar(select(NotificationOutbox).where(
+            NotificationOutbox.kind == 'REPORTER_EVIDENCE_SUBMITTED',
+            NotificationOutbox.payload['reporter_incident_id'].as_integer() == incident_id))
+        assert evidence_notice is not None
     grant = await client.post(f'/api/v1/reporter/incidents/{incident_id}/evidence/{evidence_id}/access', headers=headers)
     assert grant.status_code == 200
     async with factory() as session:
@@ -356,7 +363,10 @@ async def test_reporter_incident_history_supports_status_filter(fixture):
 
 @pytest.mark.asyncio
 async def test_reporter_device_registration_and_preferences_are_account_scoped(fixture):
-    client, _, _ = fixture
+    client, factory, _ = fixture
+    assert (await client.post("/api/v1/reporter/devices", json={
+        "device_id": "anonymous-device", "push_token": "ExpoPushToken[anonymous]", "provider": "expo",
+    })).status_code == 401
     headers = {"Authorization": "Bearer " + await sign_in(client)}
     registered = await client.post(
         "/api/v1/reporter/devices",
@@ -364,6 +374,24 @@ async def test_reporter_device_registration_and_preferences_are_account_scoped(f
         headers=headers,
     )
     assert registered.status_code == 204
+    refreshed = await client.post(
+        "/api/v1/reporter/devices",
+        json={"device_id": "ios-test-device", "push_token": "ExpoPushToken[test-refreshed]", "provider": "expo"},
+        headers=headers,
+    )
+    second_device = await client.post(
+        "/api/v1/reporter/devices",
+        json={"device_id": "android-test-device", "push_token": "ExpoPushToken[second-device]", "provider": "expo"},
+        headers=headers,
+    )
+    assert refreshed.status_code == second_device.status_code == 204
+    async with factory() as session:
+        from sqlalchemy import select
+        from app.models.operations import UserDeviceToken
+        devices = (await session.scalars(select(UserDeviceToken).where(UserDeviceToken.user_id == 1,
+            UserDeviceToken.active.is_(True)))).all()
+        assert len(devices) == 2
+        assert next(item for item in devices if item.device_id == "ios-test-device").push_token == "ExpoPushToken[test-refreshed]"
     preference = await client.put(
         "/api/v1/reporter/notification-preferences",
         json={"category": "INCIDENT_UPDATES", "enabled": False},

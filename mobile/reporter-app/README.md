@@ -8,6 +8,10 @@ then build the development profile in `eas.json` and run `npm start -- --dev-cli
 
 Native Expo SDK 58 / React Native / TypeScript app in this directory. Install and run commands here, not at the repository root.
 
+For EAS development, preview and store-build profiles, environment setup,
+credentials and exact Android/iOS build commands, see the
+[standalone build runbook](../../docs/runbooks/standalone-mobile-builds.md).
+
 ## Mobile setup
 
 1. Use Node 24.3+ (24 LTS recommended) and run `npm ci`.

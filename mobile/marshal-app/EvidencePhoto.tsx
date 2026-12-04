@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Image, Pressable, Text, View } from 'react-native';
+import { Image, Pressable, View } from 'react-native';
+import { LocalizedText as Text } from './localization';
 import { VideoView, useVideoPlayer } from 'expo-video';
 
 export type Evidence = { id: number; name: string; media_type: string; source?: 'incident' | 'marshal' };

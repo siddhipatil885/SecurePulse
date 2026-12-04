@@ -43,3 +43,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .evidence-media { max-width: 100%; max-height: 350px; margin-top: 10px; }
 .panel-content button.incident-link { margin-top: 6px; padding: 4px 8px; font-size: .8rem; }
 @media (max-width: 900px) { .incident-layout { grid-template-columns: 1fr; } .account-toolbar { align-items: stretch; } }
+.language-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.language-picker button { min-height: 40px; padding: 8px 12px; }
+.language-picker button[aria-pressed="true"] { outline: 2px solid #0f766e; outline-offset: 1px; }
+@media (max-width: 520px) { .language-picker { width: 100%; } .account-toolbar .language-picker { order: 4; } }

@@ -17,6 +17,7 @@ from app.models.operations import (
     IncidentStatusHistory,
     MarshalAvailability,
     MarshalLocationHistory,
+    MarshalPropertyCapability,
     MarshalEvidence,
     MarshalProfile,
     NotificationAttempt,
@@ -31,7 +32,7 @@ from app.models.panic_button import PanicButton
 __all__ = [
     "PanicButton",
     "Alert", "Assignment", "AssignmentEvent", "AuditRecord", "Camera", "CameraHealthObservation", "Evidence",
-    "IncidentStatusHistory", "MarshalAvailability", "MarshalLocationHistory", "MarshalEvidence", "MarshalProfile", "MarshalOnboarding", "NotificationAttempt",
+    "IncidentStatusHistory", "MarshalAvailability", "MarshalLocationHistory", "MarshalPropertyCapability", "MarshalEvidence", "MarshalProfile", "MarshalOnboarding", "NotificationAttempt",
     "AssignmentMessage",
     "NotificationOutbox", "NotificationPreference", "Property", "PropertyMembership",
     "SecurityEvent", "UserDeviceToken",

@@ -25,9 +25,15 @@ export async function registerPush(api: Api, requestPermission = true) {
   if (isExpoGo) throw new Error('Remote push notifications require a development or release build; they are unavailable in Expo Go.');
   if (!expoProjectId) throw new Error('Set EXPO_PUBLIC_EXPO_PROJECT_ID and rebuild before enabling push notifications.');
   const Notifications = await loadNotifications();
-  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('security-updates', {
-    name: 'Security and response updates', importance: Notifications.AndroidImportance.HIGH,
-  });
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('security-updates', {
+      name: 'Security and response updates', importance: Notifications.AndroidImportance.HIGH,
+    });
+    await Notifications.setNotificationChannelAsync('emergency-alerts', {
+      name: 'Emergency alerts', description: 'Urgent incident and escalation updates',
+      importance: Notifications.AndroidImportance.MAX, sound: 'default', vibrationPattern: [0, 500, 250, 500],
+    });
+  }
   let permission = await Notifications.getPermissionsAsync();
   if (!permission.granted && requestPermission) permission = await Notifications.requestPermissionsAsync();
   if (!permission.granted) {

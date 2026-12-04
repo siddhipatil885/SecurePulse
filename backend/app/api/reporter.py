@@ -16,7 +16,7 @@ from app.core.exceptions import ApplicationError
 from app.core.reporter_auth import (get_reporter, hash_password, issue_token,
                                     require_reporter_auth_enabled, verify_password)
 from app.models import (
-    Alert, Assignment, Camera, Property, PropertyMembership, ReporterIncident,
+    Alert, Assignment, Camera, MarshalProfile, Property, PropertyMembership, ReporterIncident,
     ReporterIncidentEvidence, ReporterIncidentTimeline, SecurityEvent, User,
 )
 from app.models.operations import AuditRecord
@@ -24,7 +24,7 @@ from app.schemas.reporter import (LoginRequest, PropertyAccess, ReporterCamera, 
     ReporterDispatchResponse, ReporterEventPage, ReporterIncidentCreate,
     ReporterIncidentPage, ReporterIncidentResponse, ReporterProfile,
     ReporterSummary, TokenResponse, DeviceRegistration, NotificationPreferenceUpdate,
-    NotificationPreferenceResponse, AlertReviewRequest, ReporterProfileUpdate,
+    NotificationPreferenceResponse, AlertReviewRequest, ReporterProfileUpdate, LanguagePreferenceUpdate,
     ReporterPasswordChange)
 from app.models.operations import NotificationPreference, UserDeviceToken
 from app.models import NotificationOutbox
@@ -96,7 +96,17 @@ async def me(user: User = Depends(get_reporter), session: AsyncSession = Depends
         PropertyMembership, PropertyMembership.property_id == Property.id
     ).where(PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True), Property.active.is_(True)).order_by(Property.id))).all()
     return ReporterProfile(id=user.id, email=user.email, name=user.display_name or "",
-        properties=[PropertyAccess(id=p.id, name=p.name, role=role) for p, role in rows])
+        preferred_language=user.preferred_language or "en",
+        properties=[PropertyAccess(id=p.id, name=p.name, role=role, address=p.address,
+            latitude=p.latitude, longitude=p.longitude) for p, role in rows])
+
+
+@router.put("/reporter/language", response_model=ReporterProfile)
+async def update_language(body: LanguagePreferenceUpdate, user: User = Depends(get_reporter),
+                          session: AsyncSession = Depends(get_session)):
+    user.preferred_language = body.language
+    await session.commit()
+    return await me(user, session)
 
 
 @router.put("/auth/profile", response_model=ReporterProfile)
@@ -171,6 +181,15 @@ async def register_device(
     else:
         device.push_token, device.provider, device.active = body.push_token, body.provider, True
         device.updated_at = datetime.now(timezone.utc)
+    # SecureStore identifiers can change after reinstall. Keep a refreshed Expo
+    # token associated with one device row so the same installation is not sent
+    # duplicate pushes while still allowing distinct tokens on multiple devices.
+    await session.execute(update(UserDeviceToken).where(
+        UserDeviceToken.user_id == user.id,
+        UserDeviceToken.push_token == body.push_token,
+        UserDeviceToken.device_id != body.device_id,
+        UserDeviceToken.active.is_(True),
+    ).values(active=False))
     await session.commit()
     return Response(status_code=204)
 
@@ -392,33 +411,44 @@ def _report_properties(user_id):
         PropertyMembership.role.in_(("owner", "reporter")), Property.active.is_(True))
 
 
-def _incident_response(
+async def _incident_response(
     incident: ReporterIncident,
     dispatch: Assignment | None = None,
     details: bool = True,
+    session: AsyncSession | None = None,
 ) -> ReporterIncidentResponse:
     if details:
         response = ReporterIncidentResponse.model_validate(incident)
     else:
         response = ReporterIncidentResponse(**{key: getattr(incident, key) for key in (
             "id", "property_id", "incident_type", "description", "address", "latitude", "longitude",
-            "location_accuracy", "status", "created_at", "updated_at")}, details_included=False)
+            "location_accuracy", "location_source", "device_latitude", "device_longitude", "device_location_accuracy",
+            "device_location_recorded_at", "status", "created_at", "updated_at")}, details_included=False)
+    if response.device_location_recorded_at is not None and response.device_location_recorded_at.tzinfo is None:
+        response.device_location_recorded_at = response.device_location_recorded_at.replace(tzinfo=timezone.utc)
     if dispatch is not None:
+        marshal = await session.scalar(select(User.display_name).join(
+            MarshalProfile, User.id == MarshalProfile.user_id,
+        ).where(MarshalProfile.id == dispatch.marshal_profile_id)) if session is not None else None
         response.dispatch = ReporterDispatchResponse(
             assignment_id=dispatch.id,
             status=dispatch.status,
             marshal_profile_id=dispatch.marshal_profile_id,
+            marshal_name=marshal,
             offered_at=dispatch.offered_at,
             expires_at=dispatch.expires_at,
             accepted_at=dispatch.accepted_at,
             closed_at=dispatch.closed_at,
             version=dispatch.version,
+            timeline=[{"id": event.id, "status": event.new_status,
+                "previous_status": event.previous_status,
+                "occurred_at": event.occurred_at} for event in sorted(dispatch.events, key=lambda item: (item.occurred_at, item.id))],
         )
     return response
 
 
 async def _latest_dispatch(incident_id: int, session: AsyncSession) -> Assignment | None:
-    return await session.scalar(select(Assignment).where(
+    return await session.scalar(select(Assignment).options(selectinload(Assignment.events)).where(
         Assignment.reporter_incident_id == incident_id
     ).order_by(Assignment.offered_at.desc(), Assignment.id.desc()))
 
@@ -453,7 +483,7 @@ async def create_reporter_incident(
         fields = ("property_id", "incident_type", "description", "address", "latitude", "longitude", "location_accuracy")
         if any(getattr(existing, field) != getattr(body, field) for field in fields):
             raise ApplicationError("IDEMPOTENCY_CONFLICT", "This request key was already used for a different report.", 409)
-        return _incident_response(existing, await _latest_dispatch(existing.id, session))
+        return await _incident_response(existing, await _latest_dispatch(existing.id, session), session=session)
     incident = ReporterIncident(
         reporter_user_id=user.id,
         property_id=body.property_id,
@@ -485,7 +515,7 @@ async def create_reporter_incident(
     await session.commit()
     owned = await _owned_incident(incident.id, user.id, session)
     await get_event_publisher().publish_case(owned.property_id, f"reporter:{owned.id}")
-    return _incident_response(owned, await _latest_dispatch(owned.id, session))
+    return await _incident_response(owned, await _latest_dispatch(owned.id, session), session=session)
 
 
 @router.get("/reporter/incidents", response_model=ReporterIncidentPage)
@@ -522,12 +552,12 @@ async def list_reporter_incidents(
             partition_by=Assignment.reporter_incident_id,
             order_by=(Assignment.offered_at.desc(), Assignment.id.desc())).label("rank")).where(
                 Assignment.reporter_incident_id.in_([item.id for item in incidents])).subquery()
-        assignments = await session.scalars(select(Assignment).join(ranked,
+        assignments = await session.scalars(select(Assignment).options(selectinload(Assignment.events)).join(ranked,
             Assignment.id == ranked.c.assignment_id).where(ranked.c.rank == 1))
         for assignment in assignments:
             latest.setdefault(assignment.reporter_incident_id, assignment)
     return ReporterIncidentPage(
-        items=[_incident_response(incident, latest.get(incident.id), details=include_details) for incident in incidents],
+        items=[await _incident_response(incident, latest.get(incident.id), details=include_details, session=session) for incident in incidents],
         page=page, page_size=page_size, total=total or 0,
     )
 
@@ -539,7 +569,7 @@ async def get_reporter_incident(
     session: AsyncSession = Depends(get_session),
 ) -> ReporterIncidentResponse:
     incident = await _owned_incident(incident_id, user.id, session)
-    return _incident_response(incident, await _latest_dispatch(incident.id, session))
+    return await _incident_response(incident, await _latest_dispatch(incident.id, session), session=session)
 
 
 @router.post("/reporter/incidents/{incident_id}/evidence/{evidence_id}/access")
@@ -651,7 +681,7 @@ async def upload_reporter_evidence(
             if previous.metadata_json.get("sha256") != digest or previous.media_type != media_type:
                 raise ApplicationError("IDEMPOTENCY_CONFLICT", "This upload key was already used for different evidence.", 409)
             owned = await _owned_incident(incident.id, user.id, session)
-            return _incident_response(owned, await _latest_dispatch(owned.id, session))
+            return await _incident_response(owned, await _latest_dispatch(owned.id, session), session=session)
     count, incident_bytes = (await session.execute(select(func.count(ReporterIncidentEvidence.id),
         func.coalesce(func.sum(ReporterIncidentEvidence.byte_size), 0)).where(
             ReporterIncidentEvidence.incident_id == incident.id))).one()
@@ -679,6 +709,10 @@ async def upload_reporter_evidence(
         resource_id=str(incident.id), correlation_id=str(uuid4()),
         details={"evidence_media_type": media_type, "byte_size": len(content)},
     ))
+    session.add(NotificationOutbox(property_id=incident.property_id,
+        kind="REPORTER_EVIDENCE_SUBMITTED", destination=f"property:{incident.property_id}:dispatchers",
+        dedupe_key=f"reporter-evidence:{incident.id}:{idempotency_key}",
+        payload={"reporter_incident_id": incident.id, "evidence_available": True}))
     try:
         await session.commit()
     except Exception:
@@ -690,4 +724,4 @@ async def upload_reporter_evidence(
         raise
     owned = await _owned_incident(incident.id, user.id, session)
     await get_event_publisher().publish_case(owned.property_id, f"reporter:{owned.id}")
-    return _incident_response(owned, await _latest_dispatch(owned.id, session))
+    return await _incident_response(owned, await _latest_dispatch(owned.id, session), session=session)

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { request } from '../api';
 import { casePath } from '../cases';
-import type { Assignment, CaseDetail, CaseEvidence, CaseSummary, Marshal, Page, TimelineItem } from '../cases';
+import type { Assignment, CaseDetail, CaseEvidence, CaseSummary, Marshal, MarshalFleet, Page, TimelineItem } from '../cases';
+import { t, useLanguage } from '../i18n';
 
 const message = (error: unknown) => error instanceof Error ? error.message : 'Unable to load incident data.';
 const date = (value: string) => new Date(value).toLocaleString();
@@ -34,6 +35,7 @@ function EvidencePreview({ item, path }: { item: CaseEvidence; path: string }) {
 function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
   propertyId: number; selected: Pick<CaseSummary, 'source' | 'source_id'>; refreshVersion: number; onChanged: () => void;
 }) {
+  const [language] = useLanguage();
   const path = casePath(propertyId, selected);
   const [data, setData] = useState<{ detail: CaseDetail; timeline: Page<TimelineItem>; evidence: Page<CaseEvidence>; assignments: Page<Assignment>; marshals: Marshal[] } | null>(null);
   const [error, setError] = useState(''); const [actionError, setActionError] = useState(''); const [success, setSuccess] = useState('');
@@ -46,6 +48,7 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
   const [action, setAction] = useState(''); const [reason, setReason] = useState(''); const [marshalId, setMarshalId] = useState('');
   const [expiry, setExpiry] = useState(300);
   const [reviewReason, setReviewReason] = useState(''); const [chatDraft, setChatDraft] = useState('');
+  const [requiredCapabilities, setRequiredCapabilities] = useState<string[]>([]);
   const [chatMessages, setChatMessages] = useState<{ id: number; sender: string; body: string; created_at: string }[]>([]);
   const actionRequest = useRef<{ signature: string; key: string } | null>(null);
   const offerRequest = useRef<{ signature: string; key: string } | null>(null);
@@ -87,7 +90,7 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
         setSuccess(`Incident updated to ${result.status}.`); setReason(''); actionRequest.current = null;
       } else if (kind === 'offer') {
         if (!Number.isInteger(expiry) || expiry < 10 || expiry > 300) throw new Error('Choose an offer timeout between 10 and 300 seconds.');
-        const intent = { marshal_profile_id: Number(marshalId), expires_in_seconds: expiry };
+        const intent = { marshal_profile_id: Number(marshalId), expires_in_seconds: expiry, required_capabilities: [...requiredCapabilities].sort() };
         await request(`${path}/offers`, { method: 'POST', body: JSON.stringify({ ...intent,
           idempotency_key: requestKey(offerRequest, JSON.stringify(intent)) }) });
         setSuccess('Assignment offered to the selected marshal.'); offerRequest.current = null;
@@ -126,6 +129,8 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
     }
   }
   const detail = data?.detail;
+  const capabilityOptions = [...new Set(data?.marshals.flatMap(item => item.capabilities ?? []) ?? [])].sort();
+  const dispatchMarshals = data?.marshals.filter(item => requiredCapabilities.every(capability => item.capabilities?.includes(capability))) ?? [];
   const assignment = detail?.latest_assignment;
   const active = assignment && ['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.status);
   const tracking = assignment && ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.status);
@@ -141,30 +146,34 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
     return () => { alive = false; window.clearInterval(timer); };
   }, [path, assignment?.id, assignment?.status]);
   return <section className="incident-panel incident-detail" aria-label="Incident details">
-    <h2>{selected.source === 'camera' ? 'Camera incident' : 'Reported incident'} #{selected.source_id}</h2>
+    <h2>{t(selected.source === 'camera' ? 'Camera incident' : 'Reported incident', language)} #{selected.source_id}</h2>
     {!data && !error && <p role="status">Loading incident…</p>}
     {error && <><p role="alert">{error}</p><button onClick={() => setRevision(value => value + 1)}>Retry details</button></>}
     {detail && data && !error && <>
-      <dl><dt>Reference</dt><dd>{detail.key}</dd><dt>Type</dt><dd>{detail.incident_type.replaceAll('_', ' ')}</dd>
+      <dl><dt>Reference</dt><dd>{detail.key}</dd>{detail.source === 'reporter' && <><dt>Property</dt><dd>{detail.property_name || `Property #${detail.property_id}`}{detail.property_address ? ` · ${detail.property_address}` : ''}</dd></>}<dt>Type</dt><dd>{detail.incident_type.replaceAll('_', ' ')}</dd>
         <dt>Status</dt><dd>{detail.status}</dd><dt>Severity</dt><dd>{detail.severity || 'Not assigned'}</dd>
         <dt>Reported</dt><dd>{date(detail.occurred_at)}</dd><dt>Location</dt><dd>{detail.location.address || 'Address not provided'}</dd>
-        {detail.location.latitude !== null && <><dt>Coordinates</dt><dd>{detail.location.latitude}, {detail.location.longitude}</dd></>}
+        {detail.location.latitude !== null && <><dt>{detail.location.source === 'reporter' ? 'Dispatch destination (reporter current GPS)' : 'Dispatch destination (property/shop)'}</dt><dd>{detail.location.latitude}, {detail.location.longitude}{detail.location.accuracy_metres != null ? ` · accuracy ±${Math.round(detail.location.accuracy_metres)} m` : ''}</dd></>}
+        {detail.source === 'reporter' && <><dt>Reporter</dt><dd>{detail.reporter_name || 'Name unavailable'}{detail.reporter_email ? ` · ${detail.reporter_email}` : ''}</dd></>}
+        {detail.location.reporter_latitude !== null && detail.location.reporter_latitude !== undefined && <><dt>Reporter GPS {detail.location.source === 'reporter' ? '(dispatch destination)' : '(supplemental)'}</dt><dd>{detail.location.reporter_latitude}, {detail.location.reporter_longitude}{detail.location.reporter_accuracy_metres != null ? ` · accuracy ±${Math.round(detail.location.reporter_accuracy_metres)} m` : ''}{detail.location.reporter_recorded_at ? ` · captured ${date(detail.location.reporter_recorded_at)}` : ''}</dd></>}
         {detail.camera_id !== null && <><dt>Camera</dt><dd>#{detail.camera_id}</dd></>}
         {detail.confidence !== null && <><dt>Confidence</dt><dd>{Math.round(detail.confidence * 100)}%</dd></>}
         <dt>Details</dt><dd>{detail.description || 'No additional details'}</dd></dl>
-      {tracking && <aside aria-label="Responder location">
-        <h3>Responder location</h3>
+      {tracking && <aside aria-label={t('Responder location', language)}>
+        <h3>{t('Responder location', language)}</h3>
         {position && validPosition ? <>
-          <p role="status">{recentPosition ? 'Location updated recently' : 'Location is stale or its update time is unavailable. Showing the last reported position.'}</p>
+          <p role="status">{t(recentPosition ? 'Location updated recently' : 'Location is stale or its update time is unavailable. Showing the last reported position.', language)}</p>
           <p>{position.latitude.toFixed(5)}, {position.longitude.toFixed(5)}</p>
           <p>Last update: {Number.isFinite(Date.parse(position.updated_at)) ? date(position.updated_at) : 'Unavailable'}</p>
           {position.accuracy_m != null && <p>Reported accuracy: ±{Math.round(position.accuracy_m)} metres</p>}
+          <p>{!recentPosition || position.speed_mps == null ? 'Movement status unavailable' : position.speed_mps >= 1 ? 'Reported as moving' : 'Reported as stationary'}</p>
           {recentPosition && position.eta_seconds != null && <>
-            <p>Estimated arrival: {position.eta_seconds < 60 ? 'Under 1 min' : `${Math.ceil(position.eta_seconds / 60)} min`}
+            <p>{t('Estimated arrival:', language)} {position.eta_seconds < 60 ? t('Under 1 min', language) : `${Math.ceil(position.eta_seconds / 60)} min`}
               {position.distance_m != null ? ` · ${(position.distance_m / 1000).toFixed(2)} km` : ''}</p>
             <p>{position.eta_source === 'road_route' ? 'Road routing estimate; live traffic is not included.' : 'Approximate straight-line estimate; road routing is unavailable.'}</p>
           </>}
-          <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${position.latitude},${position.longitude}`)}`} target="_blank" rel="noopener noreferrer">Open reported position in maps</a>
+          {position.eta_seconds == null && position.accuracy_m != null && position.accuracy_m > 100 && <p>ETA unavailable because this GPS fix is too imprecise.</p>}
+          {detail.location.latitude !== null && detail.location.longitude !== null && <a href={`https://www.google.com/maps/dir/?api=1&origin=${position.latitude},${position.longitude}&destination=${detail.location.latitude},${detail.location.longitude}&travelmode=driving`} target="_blank" rel="noopener noreferrer">View incident and responder route in Maps</a>}
         </> : <p role="status">Waiting for the responder to share a location.</p>}
       </aside>}
       {detail.allowed_actions.length > 0 && <form onSubmit={event => void mutate('action', event)} aria-label="Incident actions"><fieldset disabled={busy}>
@@ -199,10 +208,19 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
       <p>The JSON report includes timeline, notes, notification history and evidence references. Historical GPS is not recorded.</p>
       {active && <button disabled={busy} onClick={() => void mutate('cancel')}>Cancel assignment</button>}
       {detail.dispatch_allowed && (data.marshals.length ? <form onSubmit={event => void mutate('offer', event)} aria-label="Dispatch assignment"><fieldset disabled={busy}>
+        {capabilityOptions.length > 0 && <fieldset><legend>Required certified capabilities</legend>{capabilityOptions.map(capability => <label key={capability}>
+          <input type="checkbox" checked={requiredCapabilities.includes(capability)} onChange={event => {
+            const next = event.target.checked ? [...requiredCapabilities, capability] : requiredCapabilities.filter(item => item !== capability);
+            setRequiredCapabilities(next);
+            const nextMarshal = data.marshals.find(item => next.every(value => item.capabilities?.includes(value)));
+            setMarshalId(nextMarshal ? String(nextMarshal.id) : '');
+          }} /> {capability}
+        </label>)}</fieldset>}
         <label>Marshal<select aria-label="Marshal" required value={marshalId} onChange={e => setMarshalId(e.target.value)}>
-          {data.marshals.map(item => <option key={item.id} value={item.id}>{item.name || `Marshal #${item.id}`} · {item.service_area || 'Property service area'}</option>)}
+          {dispatchMarshals.map(item => <option key={item.id} value={item.id}>{item.name || `Marshal #${item.id}`} · {item.service_area || 'Shared fleet'} · {item.capabilities?.length ? item.capabilities.join(', ') : 'No certified capabilities'}</option>)}
         </select></label><label>Offer timeout (seconds)<input aria-label="Offer timeout (seconds)" required type="number" min={10} max={300} step={1} value={expiry} onChange={e => setExpiry(Number(e.target.value))} /></label>
-        <button disabled={busy || !marshalId} type="submit">Offer assignment</button>
+        {dispatchMarshals.length === 0 && <p role="status">No available marshal has all selected capabilities.</p>}
+        <button disabled={busy || !marshalId || !dispatchMarshals.some(item => String(item.id) === marshalId)} type="submit">Offer assignment</button>
       </fieldset></form> : <p>No eligible marshal is currently available. Availability must be current and capacity free.</p>)}
       <h3>History</h3>{data.timeline.items.length ? <ol className="history-list">{data.timeline.items.map(item => <li key={item.key}>
         <strong>{item.previous_status ? `${item.previous_status} → ` : ''}{item.status}</strong>
@@ -211,7 +229,10 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
       <Pagination data={data.timeline} onPage={setTimelinePage} label="Timeline" />
       <h3>Evidence</h3>{data.evidence.items.length ? <ul className="history-list">{data.evidence.items.map(item => <EvidencePreview key={`${item.source || 'incident'}-${item.assignment_id || ''}-${item.id}`} item={item} path={path} />)}</ul> : <p>No evidence has been stored for this incident.</p>}
       <Pagination data={data.evidence} onPage={setEvidencePage} label="Evidence" />
-      <h3>Assignment history</h3><ul className="history-list">{data.assignments.items.map(item => <li key={item.id}>#{item.id} · {item.status} · {date(item.offered_at)}</li>)}</ul>
+      <h3>Assignment history</h3><ul className="history-list">{data.assignments.items.map(item => <li key={item.id}>#{item.id} · {item.status} · {item.team_role || `Marshal #${item.marshal_profile_id}`} · {date(item.offered_at)}
+        {item.required_capabilities?.length ? <p>Required: {item.required_capabilities.join(', ')}</p> : null}
+        {item.team_members?.length ? <ul>{item.team_members.map(member => <li key={member.assignment_id}>{member.name || `Marshal #${member.marshal_profile_id}`} · {member.status}{member.role ? ` · ${member.role}` : ''}</li>)}</ul> : null}
+      </li>)}</ul>
       <Pagination data={data.assignments} onPage={setAssignmentPage} label="Assignments" />
     </>}
     {success && <p role="status">{success}</p>}{actionError && <p role="alert">{actionError}</p>}
@@ -221,9 +242,11 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
 export default function OperatorWorkspace({ propertyId, initialCameraId, refreshVersion, onChanged }: {
   propertyId: number; initialCameraId: string | null; refreshVersion: number; onChanged: () => void;
 }) {
+  const [language] = useLanguage();
   const [page, setPage] = useState(1); const [source, setSource] = useState(''); const [status, setStatus] = useState(''); const [severity, setSeverity] = useState('');
   const [selected, setSelected] = useState<Pick<CaseSummary, 'source' | 'source_id'> | null>(initialCameraId ? { source: 'camera', source_id: Number(initialCameraId) } : null);
   const [data, setData] = useState<Page<CaseSummary> | null>(null); const [error, setError] = useState('');
+  const [fleet, setFleet] = useState<MarshalFleet[] | null>(null); const [fleetError, setFleetError] = useState('');
   const [loading, setLoading] = useState(true); const [revision, setRevision] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
@@ -237,9 +260,25 @@ export default function OperatorWorkspace({ propertyId, initialCameraId, refresh
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
   }, [propertyId, page, source, status, severity, revision, refreshVersion]);
+  useEffect(() => {
+    const abort = new AbortController();
+    request<MarshalFleet[]>(`/properties/${propertyId}/cases/marshal-fleet`, { signal: abort.signal })
+      .then(result => { if (!abort.signal.aborted) { setFleet(result); setFleetError(''); } })
+      .catch(error => { if (!abort.signal.aborted) setFleetError(message(error)); });
+    return () => abort.abort();
+  }, [propertyId, revision, refreshVersion]);
   const changed = () => { setRevision(value => value + 1); onChanged(); };
   const filterChanged = () => { setPage(1); setLoading(true); };
-  return <div className="incident-layout"><section className="incident-panel"><h2>Incident history</h2>
+  return <><section className="incident-panel" aria-label={t('Marshal fleet', language)}><h2>{t('Marshal fleet', language)}</h2>
+    {fleetError && <p role="alert">{fleetError}</p>}{fleet === null && !fleetError && <p role="status">Loading property marshals…</p>}
+    {fleet?.length === 0 && <p>No marshal memberships are active for this property.</p>}
+    {fleet && <ul className="history-list">{fleet.map(item => <li key={item.marshal_profile_id}>
+      <strong>{item.name || `Marshal #${item.marshal_profile_id}`}</strong> · {item.active ? item.available ? 'Available' : item.on_duty ? 'On duty · unavailable or at capacity' : 'Off duty' : 'Inactive'} · {item.verification_status}
+      {item.capabilities.length > 0 && <p>Certified here: {item.capabilities.join(', ')}</p>}
+      {item.assignments.map(assignment => <p key={assignment.id}>Assignment #{assignment.id} · {assignment.status}{assignment.team_key ? ` · Team ${assignment.team_key.slice(0, 8)}` : ''}</p>)}
+      {item.current_location && <small>Last reported: {item.current_location.latitude.toFixed(5)}, {item.current_location.longitude.toFixed(5)} · {date(item.current_location.updated_at)}</small>}
+    </li>)}</ul>}
+  </section><div className="incident-layout"><section className="incident-panel"><h2>{t('Incident history', language)}</h2>
     <div className="incident-filters"><label>Source<select aria-label="Source" value={source} onChange={e => { setSource(e.target.value); filterChanged(); }}>
       <option value="">All sources</option><option value="camera">Camera detections</option><option value="reporter">Manual reports</option></select></label>
       <label>Status<select aria-label="Status" value={status} onChange={e => { setStatus(e.target.value); filterChanged(); }}><option value="">All statuses</option>
@@ -255,5 +294,5 @@ export default function OperatorWorkspace({ propertyId, initialCameraId, refresh
         <small>{date(item.occurred_at)}</small></button></li>)}</ul>
       <Pagination data={data} label="Incidents" onPage={value => { setPage(value); setLoading(true); }} /></>}
   </section>{selected ? <OperatorDetail key={`${propertyId}:${selected.source}:${selected.source_id}`} propertyId={propertyId} selected={selected} refreshVersion={refreshVersion + revision} onChanged={changed} />
-    : <section className="incident-panel"><p>Select an incident to review its details, evidence, and response.</p></section>}</div>;
+    : <section className="incident-panel"><p>{t('Select an incident to review its details, evidence, and response.', language)}</p></section>}</div></>;
 }

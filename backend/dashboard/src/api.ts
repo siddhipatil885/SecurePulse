@@ -251,7 +251,7 @@ export function registerPropertyCamera(propertyId: number, payload: CameraRegist
 }
 
 export interface PropertyAccess { id: number; name: string; address: string | null; latitude?: number | null; longitude?: number | null; role: 'owner' | 'dispatcher' | 'reporter' }
-export interface Profile { id: number; name: string; email: string; properties: PropertyAccess[] }
+export interface Profile { id: number; name: string; email: string; preferred_language?: 'en' | 'hi' | 'mr'; properties: PropertyAccess[] }
 export interface IncidentHistory { id: number; previous_status: string | null; new_status: string; actor_subject: string; reason: string; occurred_at: string }
 export interface Evidence { id: number; type: string; timestamp: string }
 export interface IncidentRecord extends ApiEvent { zone: string | null }

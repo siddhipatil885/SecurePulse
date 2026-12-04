@@ -27,13 +27,21 @@ class PropertyAccess(BaseModel):
     id: int
     name: str
     role: Literal["owner", "reporter", "dispatcher", "marshal"]
+    address: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
 
 
 class ReporterProfile(BaseModel):
     id: int
     email: str
     name: str
+    preferred_language: Literal["en", "hi", "mr"] = "en"
     properties: list[PropertyAccess]
+
+
+class LanguagePreferenceUpdate(BaseModel):
+    language: Literal["en", "hi", "mr"]
 
 
 class ReporterCamera(BaseModel):
@@ -134,6 +142,11 @@ class ReporterIncidentResponse(BaseModel):
     latitude: float | None
     longitude: float | None
     location_accuracy: float | None
+    location_source: Literal["property", "reporter"] = "property"
+    device_latitude: float | None = None
+    device_longitude: float | None = None
+    device_location_accuracy: float | None = None
+    device_location_recorded_at: datetime | None = None
     status: str
     created_at: datetime
     updated_at: datetime
@@ -143,15 +156,24 @@ class ReporterIncidentResponse(BaseModel):
     details_included: bool = True
 
 
+class ReporterAssignmentTimelineResponse(BaseModel):
+    id: int
+    status: str
+    previous_status: str | None = None
+    occurred_at: datetime
+
+
 class ReporterDispatchResponse(BaseModel):
     assignment_id: int
     status: str
     marshal_profile_id: int
+    marshal_name: str | None = None
     offered_at: datetime
     expires_at: datetime
     accepted_at: datetime | None
     closed_at: datetime | None
     version: int
+    timeline: list[ReporterAssignmentTimelineResponse] = Field(default_factory=list)
 
 
 class ReporterIncidentPage(BaseModel):

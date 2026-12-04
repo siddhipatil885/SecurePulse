@@ -2,10 +2,12 @@ import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { request } from '../api';
 import type { Profile, PropertyAccess } from '../api';
+import { LanguagePicker, t, useLanguage } from '../i18n';
 
 export function PropertyForm({ property, onSaved, onCancel }: {
   property?: PropertyAccess; onSaved: (profile: Profile) => void; onCancel?: () => void;
 }) {
+  const [language] = useLanguage();
   const [name, setName] = useState(property?.name ?? '');
   const [address, setAddress] = useState(property?.address ?? '');
   const [latitude, setLatitude] = useState(property?.latitude?.toString() ?? '');
@@ -21,12 +23,12 @@ export function PropertyForm({ property, onSaved, onCancel }: {
     } catch (error) { setError(error instanceof Error ? error.message : 'Unable to save property.'); }
     finally { setBusy(false); }
   }
-  return <section className="account-card"><h1>{property ? 'Complete property details' : 'Add your property'}</h1>
-    <p>Each property has its own cameras, incidents, and access permissions.</p>
+  return <section className="account-card"><h1>{t(property ? 'Complete property details' : 'Add your property', language)}</h1>
+    <p>{t('Each property has its own cameras, incidents, and access permissions.', language)}</p>
     <form onSubmit={submit}><fieldset disabled={busy}>
       <label>Property name<input required minLength={2} maxLength={255} value={name} onChange={e => setName(e.target.value)} autoComplete="organization" /></label>
       <label>Property address<textarea required minLength={5} maxLength={1000} value={address} onChange={e => setAddress(e.target.value)} autoComplete="street-address" /></label>
-      <p>Save the shop coordinates to enable one-tap SOS at this location.</p>
+      <p>{t('Save the shop coordinates to enable one-tap SOS at this location.', language)}</p>
       <label>Shop latitude<input type="number" step="any" min={-90} max={90} required={Boolean(longitude)} value={latitude} onChange={e => setLatitude(e.target.value)} /></label>
       <label>Shop longitude<input type="number" step="any" min={-180} max={180} required={Boolean(latitude)} value={longitude} onChange={e => setLongitude(e.target.value)} /></label>
       {error && <p role="alert">{error}</p>}
@@ -39,6 +41,7 @@ export function PropertyForm({ property, onSaved, onCancel }: {
 export function AccountFlow({ onSignedIn, registrationEnabled, authEnabled, notice }: {
   onSignedIn: (profile: Profile) => void; registrationEnabled: boolean; authEnabled: boolean; notice: string;
 }) {
+  const [language] = useLanguage();
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [step, setStep] = useState(1);
   const [email, setEmail] = useState('');
@@ -69,8 +72,8 @@ export function AccountFlow({ onSignedIn, registrationEnabled, authEnabled, noti
     finally { setBusy(false); }
   }
   return <main className="account-page"><section className="account-card">
-    <div className="brand">SECUREPULSE</div><h1>{mode === 'login' ? 'Welcome back' : step === 1 ? 'Create your account' : 'Tell us about your property'}</h1>
-    <p>{mode === 'login' ? 'Sign in to monitor your properties and manage incidents.' : `Step ${step} of 2 · ${step === 1 ? 'Account details' : 'Property details'}`}</p>
+    <LanguagePicker /><div className="brand">SECUREPULSE</div><h1>{t(mode === 'login' ? 'Welcome back' : step === 1 ? 'Create your account' : 'Tell us about your property', language)}</h1>
+    <p>{t(mode === 'login' ? 'Sign in to monitor your properties and manage incidents.' : `Step ${step} of 2 · ${step === 1 ? 'Account details' : 'Property details'}`, language)}</p>
     {notice && <p role="status">{notice}</p>}
     {!authEnabled && <p role="alert">Dashboard authentication is not enabled on this server. Ask your administrator to enable it.</p>}
     <form onSubmit={submit}><fieldset disabled={busy || !authEnabled}>
