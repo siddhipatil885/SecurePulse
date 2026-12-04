@@ -15,6 +15,7 @@ from app.models import (Assignment, AssignmentEvent, MarshalAvailability, Marsha
 from app.schemas.case import CaseCommand
 from app.services.case_service import CaseService
 from app.services.dispatch_service import DispatchService
+from app.services.sos import trigger_sos
 
 pytestmark = pytest.mark.skipif(os.getenv("RUN_POSTGRES_TESTS") != "1",
                                reason="Requires PostgreSQL disposable-schema acceptance configuration")
@@ -70,6 +71,59 @@ async def test_different_keys_cannot_create_two_active_offers_for_one_report(dat
     assert "ACTIVE_ASSIGNMENT_EXISTS" in results
 
 
+async def test_concurrent_reporter_timeout_reassignment_has_one_winner(database):
+    marker = uuid4().hex
+    async with database() as session:
+        property = Property(slug=marker, name="SOS timeout acceptance", latitude=18.52, longitude=73.85)
+        reporter = User(subject=f"reporter:{marker}", email=f"r-{marker}@example.test", active=True)
+        marshal_users = [User(subject=f"marshal:{marker}:{index}",
+            email=f"m-{index}-{marker}@example.test", active=True) for index in range(2)]
+        session.add_all([property, reporter, *marshal_users])
+        await session.flush()
+        profiles = [MarshalProfile(user_id=user.id, property_id=property.id, capacity=1,
+            verification_status="APPROVED") for user in marshal_users]
+        session.add_all(profiles)
+        await session.flush()
+        for user, profile in zip(marshal_users, profiles):
+            session.add_all([
+                PropertyMembership(user_id=user.id, property_id=property.id, role="marshal"),
+                MarshalAvailability(marshal_profile_id=profile.id, on_duty=True, available=True,
+                    updated_at=datetime.now(timezone.utc)),
+            ])
+        incident = ReporterIncident(reporter_user_id=reporter.id, property_id=property.id,
+            incident_type="SOS", status="RECEIVED", address="Acceptance location",
+            latitude=18.52, longitude=73.85, idempotency_key=uuid4().hex)
+        session.add(incident)
+        await session.flush()
+        first = await DispatchService(session).dispatch_next_reporter(
+            reporter_incident_id=incident.id, property_id=property.id, expires_in_seconds=60,
+            actor_subject=f"reporter:{reporter.id}", correlation_id=uuid4().hex)
+        first.expires_at = datetime.now(timezone.utc)
+        first_id, incident_id = first.id, incident.id
+        await session.commit()
+
+    async def expire_once():
+        async with database() as session:
+            try:
+                result = await DispatchService(session).expire(offer_id=first_id,
+                    actor_subject="worker:concurrent-timeout")
+                await session.commit()
+                return result.status
+            except ApplicationError as error:
+                await session.rollback()
+                return error.code
+
+    results = await asyncio.gather(expire_once(), expire_once())
+    assert results.count("EXPIRED") == 1
+    assert results.count("OFFER_CONFLICT") == 1
+    async with database() as session:
+        assignments = (await session.scalars(select(Assignment).where(
+            Assignment.reporter_incident_id == incident_id).order_by(Assignment.id))).all()
+        active = [item for item in assignments if item.status == "OFFERED"]
+        assert len(assignments) == 2 and len(active) == 1
+        assert active[0].marshal_profile_id != assignments[0].marshal_profile_id
+
+
 async def test_pending_offers_reserve_capacity_across_concurrent_incidents(database):
     property_id, profile_id, reports = await seed(database, capacity=1)
     results = await asyncio.gather(*(offer(database, property_id, profile_id, report_id, uuid4().hex) for report_id in reports))
@@ -93,3 +147,29 @@ async def test_concurrent_manual_status_commands_have_one_winner(database):
     async with database() as session:
         assert await session.scalar(select(func.count()).select_from(ReporterIncidentTimeline)
                                     .where(ReporterIncidentTimeline.incident_id == reports[0])) == 1
+
+
+async def test_concurrent_sos_taps_with_distinct_keys_create_one_incident(database):
+    marker = uuid4().hex
+    async with database() as session:
+        property = Property(slug=marker, name="SOS acceptance", address="Acceptance location",
+                            latitude=18.52, longitude=73.85)
+        user = User(subject=marker, email=f"{marker}@example.test", active=True)
+        session.add_all([property, user]); await session.flush()
+        session.add(PropertyMembership(user_id=user.id, property_id=property.id, role="owner"))
+        await session.commit()
+        property_id, user_id = property.id, user.id
+
+    async def tap(index):
+        async with database() as session:
+            user = await session.get(User, user_id)
+            incident = await trigger_sos(session, property_id, user, f"concurrent-sos-{marker}-{index}")
+            await session.commit()
+            return incident.id
+
+    results = await asyncio.gather(*(tap(index) for index in range(6)))
+    assert len(set(results)) == 1
+    async with database() as session:
+        assert await session.scalar(select(func.count()).select_from(ReporterIncident)
+                                    .where(ReporterIncident.property_id == property_id,
+                                           ReporterIncident.incident_type == "SOS")) == 1

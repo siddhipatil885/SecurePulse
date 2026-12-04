@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Text, TextInput } from 'react-native';
+import { LocalizedText as Text, LocalizedTextInput as TextInput } from '../localization';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { useLocalSearchParams } from 'expo-router';

@@ -3,6 +3,10 @@
 Separate native Expo SDK 58 app for provisioned QRT marshals. The owner app stays
 in `../reporter-app`; owner accounts cannot use this marshal workspace.
 
+For EAS development, preview and store-build profiles, environment setup,
+credentials and exact Android/iOS build commands, see the
+[standalone build runbook](../../docs/runbooks/standalone-mobile-builds.md).
+
 Before duty, marshals complete the three-step identity, photo and emergency
 contact form and wait for administrator approval. See
 [private onboarding and review](../../docs/runbooks/marshal-onboarding.md).

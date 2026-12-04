@@ -80,6 +80,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     configure_logging(settings.log_level)
     logger.info("Application startup", extra={"app_name": settings.app_name})
+    if settings.dispatch_notification_provider == "disabled":
+        logger.warning("Push delivery is disabled; notification intents will remain queued for later delivery")
+    elif settings.dispatch_notification_provider == "expo":
+        logger.info("Expo push delivery is explicitly enabled")
+        if not settings.expo_push_access_token:
+            logger.warning("EXPO_PUSH_ACCESS_TOKEN is unset; Expo requests will be unauthenticated")
+    elif settings.dispatch_notification_provider == "routing":
+        logger.info("Expo push and configured external alert routing are explicitly enabled")
+        if not settings.expo_push_access_token:
+            logger.warning("EXPO_PUSH_ACCESS_TOKEN is unset; Expo requests will be unauthenticated")
 
     _mqtt_event_queue = queue.Queue(maxsize=settings.mqtt_event_queue_size)
     _mqtt_queue_rejections = 0

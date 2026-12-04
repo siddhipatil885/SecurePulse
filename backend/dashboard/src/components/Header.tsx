@@ -1,12 +1,14 @@
 import React from 'react';
 import type { SystemStatus } from '../types';
 import './Header.css';
+import { t, useLanguage } from '../i18n';
 
 interface HeaderProps {
   status: SystemStatus;
 }
 
 const Header: React.FC<HeaderProps> = ({ status }) => {
+  const [language] = useLanguage();
   return (
     <header className="header">
       <div className="header-left">
@@ -16,7 +18,7 @@ const Header: React.FC<HeaderProps> = ({ status }) => {
       <div className="header-right">
         <div className={`status-indicator ${status.online ? 'status-online' : 'status-offline'}`}>
           <span className="status-dot"></span>
-          {status.online ? 'Live updates connected' : 'Live updates disconnected'}
+          {t(status.online ? 'Live updates connected' : 'Live updates disconnected', language)}
         </div>
       </div>
     </header>

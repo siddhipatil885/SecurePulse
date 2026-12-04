@@ -1,4 +1,5 @@
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 import { router } from 'expo-router';
 import { useAuth } from '../auth/AuthProvider';
 import { normalizeError } from '../api/client';

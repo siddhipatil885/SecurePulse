@@ -17,7 +17,7 @@ def test_eta_uses_safe_fallback_when_speed_is_missing_or_stationary():
 @pytest.mark.asyncio
 async def test_pending_offer_never_projects_old_availability_location(factory):
     from datetime import datetime, timezone
-    from app.models import MarshalAvailability, Assignment
+    from app.models import MarshalAvailability, MarshalLocationHistory, Assignment
     from app.services.case_service import CaseService
     from tests.test_marshal import offer
     assignment_id = await offer(factory)
@@ -25,6 +25,8 @@ async def test_pending_offer_never_projects_old_availability_location(factory):
         availability = await session.get(MarshalAvailability, 1)
         availability.latitude = 18; availability.longitude = 73
         availability.location_updated_at = datetime.now(timezone.utc)
+        session.add(MarshalLocationHistory(assignment_id=assignment_id, property_id=1,
+            marshal_profile_id=1, latitude=18, longitude=73, recorded_at=datetime.now(timezone.utc)))
         await session.commit()
         detail = await CaseService(session).detail(1, 'camera', 1)
         assert detail.latest_assignment.responder_location is None

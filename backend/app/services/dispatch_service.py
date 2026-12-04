@@ -12,9 +12,11 @@ from app.models import (
     Assignment,
     AuditRecord,
     MarshalAvailability,
+    MarshalPropertyCapability,
     MarshalProfile,
     NotificationOutbox,
     PropertyMembership,
+    Property,
     ReporterIncident,
     SecurityEvent,
     User,
@@ -56,6 +58,7 @@ class DispatchService:
         reporter_incident_id: int | None,
         marshal_profile_id: int,
         expires_in_seconds: int,
+        required_capabilities: set[str] | None = None,
     ) -> Assignment:
         offered_at = existing.offered_at
         expires_at = existing.expires_at
@@ -79,6 +82,8 @@ class DispatchService:
             reporter_incident_id,
             marshal_profile_id,
         )
+        if sorted(existing.required_capabilities or []) != sorted(required_capabilities or []):
+            raise ApplicationError("IDEMPOTENCY_CONFLICT", "Idempotency key belongs to a request with different capability requirements.", 409)
 
         if not duration_matches or not request_matches:
             raise ApplicationError(
@@ -146,6 +151,7 @@ class DispatchService:
         actor_subject: str,
         broadcast: bool = False,
         team_key: str | None = None,
+        required_capabilities: set[str] | None = None,
     ) -> Assignment:
         if (incident_id is None) == (reporter_incident_id is None):
             raise ApplicationError(
@@ -163,6 +169,7 @@ class DispatchService:
                 reporter_incident_id=reporter_incident_id,
                 marshal_profile_id=marshal_profile_id,
                 expires_in_seconds=expires_in_seconds,
+                required_capabilities=required_capabilities,
             )
 
         if incident_id is not None:
@@ -216,6 +223,7 @@ class DispatchService:
                 reporter_incident_id=reporter_incident_id,
                 marshal_profile_id=marshal_profile_id,
                 expires_in_seconds=expires_in_seconds,
+                required_capabilities=required_capabilities,
             )
 
         if incident_id is not None:
@@ -265,18 +273,20 @@ class DispatchService:
                 PropertyMembership,
                 and_(
                     PropertyMembership.user_id == MarshalProfile.user_id,
-                    PropertyMembership.property_id == MarshalProfile.property_id,
+                    PropertyMembership.property_id == property_id,
                 ),
             )
             .where(
                 MarshalProfile.id == marshal_profile_id,
-                MarshalProfile.property_id == property_id,
                 MarshalProfile.active.is_(True),
                 MarshalProfile.verification_status == 'APPROVED',
                 User.active.is_(True),
                 PropertyMembership.active.is_(True),
                 PropertyMembership.role == "marshal",
+                Property.id == property_id,
+                Property.active.is_(True),
             )
+            .join(Property, Property.id == PropertyMembership.property_id)
             .with_for_update()
         )
         eligibility = eligibility_result.first()
@@ -288,6 +298,16 @@ class DispatchService:
                 "Marshal is not eligible for this property.",
                 409,
             )
+
+        required = set(required_capabilities or ())
+        if required:
+            available_capabilities = set((await self.session.scalars(select(MarshalPropertyCapability.capability).where(
+                MarshalPropertyCapability.marshal_profile_id == marshal_profile_id,
+                MarshalPropertyCapability.property_id == property_id,
+                MarshalPropertyCapability.capability.in_(required),
+            ))).all())
+            if not required.issubset(available_capabilities):
+                raise ApplicationError("MARSHAL_CAPABILITY_MISMATCH", "Marshal lacks a required property-certified capability.", 409)
 
         profile, availability = eligibility
         updated_at = availability.updated_at
@@ -324,6 +344,7 @@ class DispatchService:
             reporter_incident_id=reporter_incident_id,
             marshal_profile_id=marshal_profile_id,
             team_key=team_key,
+            required_capabilities=sorted(required_capabilities or []),
             status="OFFERED",
             offered_at=now,
             expires_at=now + timedelta(seconds=expires_in_seconds),
@@ -359,6 +380,7 @@ class DispatchService:
                     reporter_incident_id=reporter_incident_id,
                     marshal_profile_id=marshal_profile_id,
                     expires_in_seconds=expires_in_seconds,
+                    required_capabilities=required_capabilities,
                 )
 
             active_id = await self.session.scalar(
@@ -414,6 +436,15 @@ class DispatchService:
                 404,
             )
 
+        membership = await self.session.scalar(select(PropertyMembership.id).join(
+            Property, Property.id == PropertyMembership.property_id).where(
+                PropertyMembership.user_id == user_id,
+                PropertyMembership.property_id == offer.property_id,
+                PropertyMembership.active.is_(True), PropertyMembership.role == "marshal",
+                Property.active.is_(True)))
+        if membership is None:
+            raise ApplicationError("MARSHAL_UNAVAILABLE", "Marshal is no longer authorized for this property.", 409)
+
         now = datetime.now(timezone.utc)
         expires_at = offer.expires_at
         if expires_at.tzinfo is None:
@@ -441,6 +472,22 @@ class DispatchService:
                     "Marshal profile is disabled.",
                     409,
                 )
+
+            availability = await self.session.get(MarshalAvailability, profile.id, with_for_update=True)
+            updated_at = availability.updated_at if availability else None
+            if updated_at is not None and updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=timezone.utc)
+            if (not availability or not availability.on_duty or not availability.available
+                    or updated_at is None or updated_at < now - timedelta(minutes=5)):
+                raise ApplicationError("MARSHAL_UNAVAILABLE", "Marshal is no longer available; the offer can expire and be reassigned.", 409)
+            required = set(offer.required_capabilities or [])
+            if required:
+                capabilities = set((await self.session.scalars(select(MarshalPropertyCapability.capability).where(
+                    MarshalPropertyCapability.marshal_profile_id == profile.id,
+                    MarshalPropertyCapability.property_id == offer.property_id,
+                    MarshalPropertyCapability.capability.in_(required)))).all())
+                if not required.issubset(capabilities):
+                    raise ApplicationError("MARSHAL_CAPABILITY_MISMATCH", "A required property-certified capability is no longer active.", 409)
 
             other_active_count = await self.session.scalar(
                 select(func.count(Assignment.id)).where(
@@ -486,9 +533,17 @@ class DispatchService:
                     correlation_id=f"declined:{offer.id}:{offer.version}",
                 )
             else:
-                await self._queue_reporter_escalation(
-                    offer,
-                    reason="offer_declined",
+                # Reporter-created incidents (including SOS) follow the same
+                # bounded, source-locked selector used by initial dispatch.
+                # The decline is already recorded in assignment history, so
+                # eligible_marshals excludes this responder on the next pass.
+                await self.dispatch_next_reporter(
+                    reporter_incident_id=offer.reporter_incident_id,
+                    property_id=offer.property_id,
+                    expires_in_seconds=300,
+                    actor_subject="system:reassignment",
+                    correlation_id=f"declined:{offer.id}:{offer.version}",
+                    required_capabilities=set(offer.required_capabilities or []),
                 )
 
         return transitioned
@@ -546,9 +601,17 @@ class DispatchService:
                 correlation_id=f"expired:{offer.id}:{offer.version}",
             )
         else:
-            await self._queue_reporter_escalation(
-                offer,
-                reason="offer_expired",
+            # TimeoutEscalator and the explicit expiry API share this path.
+            # Locking the incident and checking active assignments makes a
+            # repeated timeout pass idempotent; prior expired responders are
+            # excluded and exhaustion queues a dispatcher escalation.
+            await self.dispatch_next_reporter(
+                reporter_incident_id=offer.reporter_incident_id,
+                property_id=offer.property_id,
+                expires_in_seconds=300,
+                actor_subject="system:reassignment",
+                correlation_id=f"expired:{offer.id}:{offer.version}",
+                required_capabilities=set(offer.required_capabilities or []),
             )
 
         return result
@@ -561,6 +624,7 @@ class DispatchService:
         expires_in_seconds: int,
         actor_subject: str,
         correlation_id: str,
+        required_capabilities: set[str] | None = None,
     ) -> Assignment | None:
         """Offer to the least-loaded eligible marshal, or audit escalation.
 
@@ -616,12 +680,16 @@ class DispatchService:
             longitude = incident.longitude
             if latitude is not None and longitude is not None:
                 destination = (latitude, longitude)
+        priority = "EMERGENCY" if isinstance(incident, ReporterIncident) and incident.incident_type == "SOS" else (
+            "HIGH" if getattr(incident, "severity", None) in {"HIGH", "CRITICAL"} else "NORMAL")
 
         eligible = await self.repository.eligible_marshals(
             property_id,
             datetime.now(timezone.utc) - timedelta(minutes=5),
             excluded_profile_ids,
             destination,
+            required_capabilities,
+            priority,
         )
 
         if not eligible or attempt_count >= max_attempts:
@@ -649,6 +717,7 @@ class DispatchService:
             expires_in_seconds=expires_in_seconds,
             idempotency_key=idempotency_key,
             actor_subject=actor_subject,
+            required_capabilities=required_capabilities,
         )
 
     async def dispatch_next_reporter(
@@ -659,6 +728,7 @@ class DispatchService:
         expires_in_seconds: int,
         actor_subject: str,
         correlation_id: str,
+        required_capabilities: set[str] | None = None,
     ) -> Assignment | None:
         """Offer a reporter incident to the nearest fresh, available marshal."""
         incident = await self.session.scalar(select(ReporterIncident).where(
@@ -677,6 +747,7 @@ class DispatchService:
             return active
 
         attempts = await self.repository.assignment_attempt_count(reporter_incident_id=reporter_incident_id)
+        priority = "EMERGENCY" if incident.incident_type == "SOS" else "NORMAL"
         eligible = await self.repository.eligible_marshals(
             property_id,
             datetime.now(timezone.utc) - timedelta(minutes=5),
@@ -684,6 +755,8 @@ class DispatchService:
             (incident.latitude, incident.longitude)
             if incident.latitude is not None and incident.longitude is not None
             else None,
+            required_capabilities,
+            priority,
         )
         if not eligible or attempts >= 20:
             dedupe_key = f"reporter-incident:{reporter_incident_id}:no-eligible:{attempts}"
@@ -710,6 +783,7 @@ class DispatchService:
             expires_in_seconds=expires_in_seconds,
             idempotency_key=f"reporter-dispatch:{reporter_incident_id}:attempt:{attempts + 1}:marshal:{marshal.id}",
             actor_subject=actor_subject,
+            required_capabilities=required_capabilities,
         )
 
     async def create_team_offers(
@@ -722,6 +796,7 @@ class DispatchService:
         expires_in_seconds: int,
         idempotency_key: str,
         actor_subject: str,
+        required_capabilities: set[str] | None = None,
     ) -> list[Assignment]:
         """Invite several responders into one team without first-accept cancellation."""
         if (incident_id is None) == (reporter_incident_id is None):
@@ -773,6 +848,16 @@ class DispatchService:
                 None,
             )
             if existing_member is not None:
+                required = set(required_capabilities or ())
+                if sorted(existing_member.required_capabilities or []) != sorted(required):
+                    raise ApplicationError("IDEMPOTENCY_CONFLICT", "Active team member has different capability requirements.", 409)
+                if required:
+                    certified = set((await self.session.scalars(select(MarshalPropertyCapability.capability).where(
+                        MarshalPropertyCapability.marshal_profile_id == profile_id,
+                        MarshalPropertyCapability.property_id == property_id,
+                        MarshalPropertyCapability.capability.in_(required)))).all())
+                    if not required.issubset(certified):
+                        raise ApplicationError("MARSHAL_CAPABILITY_MISMATCH", "A team member lacks a required property-certified capability.", 409)
                 offers.append(existing_member)
                 continue
             offers.append(await self.create_offer(
@@ -785,6 +870,7 @@ class DispatchService:
                 actor_subject=actor_subject,
                 broadcast=True,
                 team_key=team_key,
+                required_capabilities=required_capabilities,
             ))
         return offers
 
@@ -932,6 +1018,13 @@ class DispatchService:
         correlation = f"supervisor-review:{offer.id}:{expected_version}"
         result = await self.repository.transition(offer, status=target_status, now=now,
             actor_subject=actor_subject, correlation_id=correlation, reason=reason)
+        self.session.add(NotificationOutbox(property_id=offer.property_id,
+            security_event_id=offer.security_event_id, kind="SUPERVISOR_DECISION",
+            destination=f"property:{offer.property_id}:dispatchers",
+            payload={"assignment_id": offer.id, "incident_id": offer.security_event_id,
+                     "reporter_incident_id": offer.reporter_incident_id,
+                     "status": target_status, "approved": approved},
+            dedupe_key=f"supervisor-review:{offer.id}:{expected_version}:notification"))
         self.session.add(AuditRecord(property_id=offer.property_id, actor_subject=actor_subject,
             action="MARSHAL_INVESTIGATION_REVIEWED", resource_type="assignment", resource_id=str(offer.id),
             correlation_id=correlation, details={"approved": approved, "reason": reason, "result": target_status}))

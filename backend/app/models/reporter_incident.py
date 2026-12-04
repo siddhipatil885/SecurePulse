@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, func
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
@@ -15,6 +15,9 @@ class ReporterIncident(Base):
         UniqueConstraint("reporter_user_id", "idempotency_key", name="uq_reporter_incident_idempotency"),
         Index("ix_reporter_incidents_property_created", "property_id", "created_at"),
         Index("ix_reporter_incidents_reporter_created", "reporter_user_id", "created_at"),
+        Index("uq_reporter_active_sos", "property_id", "reporter_user_id", unique=True,
+              postgresql_where=text("incident_type = 'SOS' AND status IN ('RECEIVED', 'OPEN', 'ACKNOWLEDGED')"),
+              sqlite_where=text("incident_type = 'SOS' AND status IN ('RECEIVED', 'OPEN', 'ACKNOWLEDGED')")),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -26,6 +29,11 @@ class ReporterIncident(Base):
     latitude: Mapped[float | None] = mapped_column()
     longitude: Mapped[float | None] = mapped_column()
     location_accuracy: Mapped[float | None] = mapped_column()
+    location_source: Mapped[str] = mapped_column(String(16), nullable=False, default="property", server_default="property")
+    device_latitude: Mapped[float | None] = mapped_column()
+    device_longitude: Mapped[float | None] = mapped_column()
+    device_location_accuracy: Mapped[float | None] = mapped_column()
+    device_location_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="RECEIVED")
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)

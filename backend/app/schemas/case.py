@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.schemas.dispatch import OfferView
+from app.schemas.dispatch import OfferView, ResponderLocation, normalized_capabilities
 
 CaseSource = Literal["camera", "reporter"]
 CaseStatus = Literal["OPEN", "ACKNOWLEDGED", "UNCLASSIFIED", "RESOLVED", "DISMISSED", "CLOSED"]
@@ -35,13 +35,22 @@ class CasePage(BaseModel):
 
 class CaseLocation(BaseModel):
     address: str | None
+    source: str = "property"
     latitude: float | None = None
     longitude: float | None = None
     accuracy_metres: float | None = None
+    reporter_latitude: float | None = None
+    reporter_longitude: float | None = None
+    reporter_accuracy_metres: float | None = None
+    reporter_recorded_at: datetime | None = None
 
 
 class CaseDetail(CaseSummary):
     location: CaseLocation
+    property_name: str | None = None
+    property_address: str | None = None
+    reporter_name: str | None = None
+    reporter_email: str | None = None
     confidence: float | None = None
     zone: str | None = None
     allowed_actions: list[str]
@@ -68,11 +77,17 @@ class CaseOffer(CaseInput):
     marshal_profile_id: int = Field(gt=0)
     expires_in_seconds: int = Field(default=60, ge=10, le=3600)
     idempotency_key: str = Field(min_length=8, max_length=128)
+    required_capabilities: list[str] = Field(default_factory=list, max_length=10)
 
     @field_validator("idempotency_key", mode="before")
     @classmethod
     def trim(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("required_capabilities")
+    @classmethod
+    def normalize_required_capabilities(cls, values):
+        return normalized_capabilities(values)
 
 
 class CaseTimelineItem(BaseModel):
@@ -127,3 +142,26 @@ class OperatorMarshal(BaseModel):
     name: str | None
     service_area: str | None
     capacity: int
+    capabilities: list[str] = Field(default_factory=list)
+
+
+class MarshalFleetAssignment(BaseModel):
+    id: int
+    source: CaseSource
+    source_id: int
+    status: str
+    team_key: str | None = None
+
+
+class MarshalFleetItem(BaseModel):
+    marshal_profile_id: int
+    name: str | None = None
+    service_area: str | None = None
+    active: bool
+    verification_status: str
+    on_duty: bool
+    available: bool
+    availability_updated_at: datetime | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    assignments: list[MarshalFleetAssignment] = Field(default_factory=list)
+    current_location: ResponderLocation | None = None

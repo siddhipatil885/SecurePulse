@@ -1,26 +1,30 @@
 import { useState } from 'react';
-import { Platform, Text, TextInput } from 'react-native';
-import { session, useAuth } from '../auth/AuthProvider';
+import { Platform } from 'react-native';
+import { LocalizedText as Text, LocalizedTextInput as TextInput } from '../localization';
+import { api, session, useAuth } from '../auth/AuthProvider';
 import { normalizeError } from '../api/client';
 import { serverUrl } from '../config';
 import { Screen } from '../components/Screen';
 import { PrimaryButton } from '../components/PrimaryButton';
 import { Notice, ui } from '../components/Content';
 import { router } from 'expo-router';
+import { LanguagePicker, useLanguage } from '../localization';
 
 export function LoginScreen() {
   const { state, online } = useAuth();
+  const [language] = useLanguage();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function submit() {
     setBusy(true); setError(null);
-    try { await session.login(email, password); }
+    try { await session.login(email, password); await api.updateLanguage(language).catch(() => undefined); }
     catch (caught) { setError(normalizeError(caught).message); }
     finally { setBusy(false); setPassword(''); }
   }
   return <Screen>
+    <LanguagePicker />
     <Text style={ui.title}>Welcome back</Text>
     <Notice>Sign in to review your property's security alerts.</Notice>
     {!serverUrl && <Text style={ui.error}>Server address is not configured. Set EXPO_PUBLIC_SERVER_URL in the app environment.</Text>}

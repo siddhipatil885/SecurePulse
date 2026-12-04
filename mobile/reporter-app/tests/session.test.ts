@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SessionManager, type SecureStorage } from '../src/auth/session';
 import { ApiError, type Api } from '../src/api/client';
-const profile = { id: 1, name: 'Test user', email: 'test@example.test', properties: [{ id: 1, name: 'Test property', role: 'owner' as const }] };
+const profile = { id: 1, name: 'Test user', email: 'test@example.test', preferred_language: 'en' as const, properties: [{ id: 1, name: 'Test property', role: 'owner' as const }] };
 const token = () => ({ access_token: 'test-token', token_type: 'bearer' as const, expires_at: new Date(Date.now() + 60_000).toISOString() });
 function fixture() {
   let stored: string | null = null;

@@ -4,6 +4,7 @@ import { AccountFlow, PropertyForm } from './components/AccountFlow'
 import { ApiError, request, resetSessionRequests } from './api'
 import type { Profile } from './api'
 import './account.css'
+import { getLanguage, hasStoredLanguage, LanguagePicker, setLanguage, t, useLanguage } from './i18n'
 
 function savedProperty(user: Profile): number | null {
   try { const id = Number(sessionStorage.getItem(`securepulse.property.${user.id}`)); return user.properties.some(item => item.id === id) ? id : null; }
@@ -17,6 +18,7 @@ function saveProperty(user: Profile, id: number | null) {
 }
 
 function App() {
+  const [language] = useLanguage();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
@@ -49,7 +51,7 @@ function App() {
         if (!active) return;
         setConfig(settings);
         if (settings.auth_enabled) {
-          try { const user = await request<Profile>('/auth/session'); if (active) { setProfile(user); setSelected(savedProperty(user)); setNotice(''); } }
+          try { const user = await request<Profile>('/auth/session'); if (active) { setProfile(user); setSelected(savedProperty(user)); if (!hasStoredLanguage()) setLanguage(user.preferred_language ?? 'en'); setNotice(''); } }
           catch (error) { if (!(error instanceof ApiError && error.status === 401)) throw error; }
         }
       } catch (error) { if (active) setError(error instanceof Error ? error.message : 'Server unavailable.'); }
@@ -70,15 +72,16 @@ function App() {
   }
   if (loading) return <main className="account-page" role="status">Loading your session…</main>;
   if (checkingAccess) return <main className="account-page" role="status">Verifying property access…</main>;
-  if (!profile) return <><AccountFlow onSignedIn={user => { resetSessionRequests(); setProfile(user); setSelected(savedProperty(user)); setNotice(''); setError(''); }} registrationEnabled={config.registration_enabled} authEnabled={config.auth_enabled} notice={notice || error} />
+  if (!profile) return <><AccountFlow onSignedIn={user => { resetSessionRequests(); setProfile(user); setSelected(savedProperty(user)); setNotice(''); setError(''); if (hasStoredLanguage()) void request('/auth/language', { method: 'PUT', body: JSON.stringify({ language: getLanguage() }) }); }} registrationEnabled={config.registration_enabled} authEnabled={config.auth_enabled} notice={notice || error} />
     {error && <button className="retry-server" onClick={() => window.location.reload()}>Retry connection</button>}</>;
   return <>
     <div className="account-toolbar"><div><strong>{profile.name}</strong><span className="account-email">{profile.email}</span></div>
-      <label>Property<select aria-label="Select property" value={property?.id ?? ''} onChange={e => { const id = Number(e.target.value); setSelected(id); saveProperty(profile, id); setAdding(false); setEditing(false); setError(''); }}>
+      <LanguagePicker onChange={language => request('/auth/language', { method: 'PUT', body: JSON.stringify({ language }) }).then(() => undefined)} />
+      <label>{t('Property', language)}<select aria-label={t('Select property', language)} value={property?.id ?? ''} onChange={e => { const id = Number(e.target.value); setSelected(id); saveProperty(profile, id); setAdding(false); setEditing(false); setError(''); }}>
         {profile.properties.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
-      <button onClick={() => { setAdding(true); setEditing(false); }}>Add property</button>
-      {property?.role === 'owner' && <button onClick={() => { setEditing(true); setAdding(false); }}>Edit shop location</button>}
+      <button onClick={() => { setAdding(true); setEditing(false); }}>{t('Add property', language)}</button>
+      {property?.role === 'owner' && <button onClick={() => { setEditing(true); setAdding(false); }}>{t('Edit shop location', language)}</button>}
       <button disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>
     </div>
     {error && <p role="alert" className="global-error">{error}</p>}

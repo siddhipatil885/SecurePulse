@@ -6,8 +6,10 @@
     "orientation": "portrait",
     "scheme": "securepulse-marshal",
     "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
     "ios": {
       "bundleIdentifier": "com.securepulse.marshal",
+      "buildNumber": "1",
       "supportsTablet": false,
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "SecurePulse shares your location with your dispatcher while you are responding to an active assignment.",
@@ -17,6 +19,11 @@
     },
     "android": {
       "package": "com.securepulse.marshal",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0f172a"
+      },
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
@@ -29,6 +36,12 @@
       "expo-status-bar",
       "expo-video",
       "expo-secure-store",
+      ["expo-splash-screen", {
+        "image": "./assets/splash.png",
+        "imageWidth": 240,
+        "resizeMode": "contain",
+        "backgroundColor": "#0f172a"
+      }],
       [
         "expo-audio",
         {

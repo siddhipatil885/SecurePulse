@@ -18,7 +18,7 @@ from app.core.reporter_auth import hash_password
 from app.database.base import Base
 from app.main import app
 from app.models import (Assignment, AssignmentEvent, AuditRecord, Camera, Evidence,
-    IncidentStatusHistory, MarshalAvailability, MarshalProfile, NotificationOutbox,
+    IncidentStatusHistory, MarshalAvailability, MarshalLocationHistory, MarshalProfile, NotificationOutbox,
     Property, PropertyMembership, ReporterIncident, ReporterIncidentEvidence,
     ReporterIncidentTimeline, SecurityEvent, User)
 
@@ -121,7 +121,9 @@ async def test_property_scoped_details_include_report_location_without_private_p
     camera = (await client.get(CASES + "/camera/1")).json()
     report = (await client.get(CASES + "/reporter/1")).json()
     assert camera["location"]["address"] == "Gate 1"
-    assert report["location"] == {"address": "Street 1", "latitude": 19.0, "longitude": 72.0, "accuracy_metres": 5.0}
+    assert report["location"] == {"address": "Street 1", "source": "property", "latitude": 19.0,
+        "longitude": 72.0, "accuracy_metres": 5.0, "reporter_latitude": None,
+        "reporter_longitude": None, "reporter_accuracy_metres": None, "reporter_recorded_at": None}
     assert report["confidence"] is None and report["camera_id"] is None
     for source in ("camera", "reporter"):
         for suffix in ("", "/timeline", "/evidence", "/assignments"):
@@ -129,6 +131,46 @@ async def test_property_scoped_details_include_report_location_without_private_p
         evidence = (await client.get(CASES + f"/{source}/1/evidence")).json()
         assert evidence["total"] == 1 and "file_path" not in str(evidence)
     assert (await client.get(ROOT + "/properties/999/cases")).status_code == 403
+
+
+async def test_marshal_fleet_is_property_scoped_and_location_is_assignment_scoped(site):
+    client, factory = site
+    await login(client)
+    now = datetime.now(timezone.utc)
+    async with factory() as session:
+        session.add(PropertyMembership(user_id=4, property_id=2, role="marshal"))
+        foreign = Assignment(id=1, property_id=2, reporter_incident_id=2, marshal_profile_id=1,
+            status="EN_ROUTE", offered_at=now, expires_at=now + timedelta(minutes=5),
+            idempotency_key="fleet-foreign-assignment")
+        session.add(foreign)
+        await session.flush()
+        session.add(MarshalLocationHistory(assignment_id=1, property_id=2, marshal_profile_id=1,
+            latitude=1, longitude=2, recorded_at=now))
+        await session.commit()
+    fleet = await client.get(CASES + "/marshal-fleet")
+    assert fleet.status_code == 200, fleet.text
+    item = next(row for row in fleet.json() if row["marshal_profile_id"] == 1)
+    assert item["assignments"] == [] and item["current_location"] is None
+
+    async with factory() as session:
+        foreign = await session.get(Assignment, 1)
+        foreign.status = "COMPLETED"
+        local = Assignment(id=2, property_id=1, security_event_id=1, marshal_profile_id=1,
+            status="EN_ROUTE", offered_at=now, expires_at=now + timedelta(minutes=5),
+            idempotency_key="fleet-local-assignment")
+        session.add(local)
+        await session.commit()
+    fleet = await client.get(CASES + "/marshal-fleet")
+    item = next(row for row in fleet.json() if row["marshal_profile_id"] == 1)
+    assert [row["id"] for row in item["assignments"]] == [2]
+    assert item["current_location"] is None
+    async with factory() as session:
+        session.add(MarshalLocationHistory(assignment_id=2, property_id=1, marshal_profile_id=1,
+            latitude=18.5, longitude=73.8, recorded_at=datetime.now(timezone.utc)))
+        await session.commit()
+    fleet = await client.get(CASES + "/marshal-fleet")
+    item = next(row for row in fleet.json() if row["marshal_profile_id"] == 1)
+    assert item["current_location"]["latitude"] == 18.5
 
 
 @pytest.mark.parametrize("role,expected", [("reporter", 403), ("marshal", 403), ("dispatcher", 200)])

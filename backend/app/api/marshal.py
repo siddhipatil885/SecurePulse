@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
 import jwt
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dispatch import require_role
@@ -23,7 +23,8 @@ from app.services.case_service import CaseService
 from app.services.reporter_storage import ReporterStorage
 from app.models import (Assignment, AssignmentEvent, AssignmentMessage, AuditRecord, MarshalAvailability,
                         MarshalEvidence, MarshalLocationHistory, MarshalProfile, Property,
-                        ReporterIncident, SecurityEvent, User)
+                        PropertyMembership, ReporterIncident, SecurityEvent, User)
+from app.models.operations import NotificationOutbox
 from app.repositories.dispatch import DispatchRepository
 from app.services.dispatch_service import DispatchService
 
@@ -35,14 +36,22 @@ async def profile_for(user: User, session: AsyncSession):
         MarshalProfile.user_id == user.id, MarshalProfile.active.is_(True)))
     if profile is None:
         raise ApplicationError('FORBIDDEN', 'A marshal account is required.', 403)
-    await require_role(session, user.id, profile.property_id, {'marshal'})
+    membership = await session.scalar(select(PropertyMembership.id).join(Property, Property.id == PropertyMembership.property_id).where(
+        PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True),
+        PropertyMembership.role == 'marshal', Property.active.is_(True)))
+    if membership is None:
+        raise ApplicationError('FORBIDDEN', 'An active marshal property assignment is required.', 403)
     return profile
 
 
 async def assigned(assignment_id: int, user: User, session: AsyncSession, *, lock=False):
     profile = await profile_for(user, session)
-    statement = select(Assignment).where(Assignment.id == assignment_id,
-        Assignment.marshal_profile_id == profile.id, Assignment.property_id == profile.property_id)
+    statement = select(Assignment).join(PropertyMembership, and_(
+        PropertyMembership.property_id == Assignment.property_id,
+        PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True),
+        PropertyMembership.role == 'marshal')).join(Property, and_(
+        Property.id == Assignment.property_id, Property.active.is_(True))).where(Assignment.id == assignment_id,
+        Assignment.marshal_profile_id == profile.id)
     if lock:
         statement = statement.with_for_update()
     item = await session.scalar(statement)
@@ -55,12 +64,15 @@ async def assigned(assignment_id: int, user: User, session: AsyncSession, *, loc
 async def workspace(user: User = Depends(get_reporter), session: AsyncSession = Depends(get_session)):
     profile = await profile_for(user, session)
     availability = await session.get(MarshalAvailability, profile.id)
-    property_record = await session.get(Property, profile.property_id)
+    property_record = await session.scalar(select(Property).join(PropertyMembership,
+        PropertyMembership.property_id == Property.id).where(PropertyMembership.user_id == user.id,
+        PropertyMembership.active.is_(True), PropertyMembership.role == 'marshal', Property.active.is_(True))
+        .order_by((Property.id == profile.property_id).desc(), Property.id).limit(1))
     updated = availability.updated_at if availability else None
     if updated and updated.tzinfo is None:
         updated = updated.replace(tzinfo=timezone.utc)
     fresh = bool(updated and updated >= datetime.now(timezone.utc) - timedelta(minutes=5))
-    return {'property_id': profile.property_id, 'property_name': property_record.name,
+    return {'property_id': property_record.id, 'property_name': property_record.name,
             'verification_status': profile.verification_status,
             'service_area': profile.service_area, 'capacity': profile.capacity,
             'on_duty': bool(fresh and availability.on_duty),
@@ -98,6 +110,7 @@ async def describe(item: Assignment, session: AsyncSession):
     return {'id': item.id, 'property_id': item.property_id, 'property_name': property_record.name,
             'status': item.status, 'version': item.version, 'expires_at': item.expires_at,
             'offered_at': item.offered_at, 'closed_at': item.closed_at,
+            'required_capabilities': item.required_capabilities or [],
             'team_key': item.team_key, 'team_role': item.team_role, 'team': team,
             'incident_type': getattr(incident, 'event_type', getattr(incident, 'incident_type', 'Incident')),
             'severity': 'CRITICAL' if getattr(incident, 'incident_type', None) == 'SOS' else getattr(incident, 'severity', None),
@@ -113,8 +126,11 @@ async def assignments(history: bool = False, page: int = Query(1, ge=1),
                       user: User = Depends(get_reporter), session: AsyncSession = Depends(get_session)):
     profile = await profile_for(user, session)
     active = ['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']
-    statement = select(Assignment).where(Assignment.marshal_profile_id == profile.id,
-        Assignment.property_id == profile.property_id)
+    statement = select(Assignment).join(PropertyMembership, and_(
+        PropertyMembership.property_id == Assignment.property_id,
+        PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True),
+        PropertyMembership.role == 'marshal')).join(Property, and_(
+        Property.id == Assignment.property_id, Property.active.is_(True))).where(Assignment.marshal_profile_id == profile.id)
     statement = statement.where(Assignment.status.not_in(active) if history else Assignment.status.in_(active))
     rows = (await session.scalars(statement.order_by(Assignment.offered_at.desc(), Assignment.id.desc())
                                    .offset((page - 1) * 20).limit(20))).all()
@@ -220,7 +236,7 @@ async def nearby_marshals(assignment_id: int, user: User = Depends(get_reporter)
             Assignment.status.in_(['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']),
         ))).all())
     profiles = await DispatchRepository(session).eligible_marshals(
-        profile.property_id, now - timedelta(minutes=5), active_team_ids | {profile.id}, destination
+        item.property_id, now - timedelta(minutes=5), active_team_ids | {profile.id}, destination
     )
     result = []
     for candidate in profiles:
@@ -339,6 +355,12 @@ async def upload_assignment_evidence(assignment_id: int, file: UploadFile = File
     session.add(AuditRecord(property_id=item.property_id, actor_subject=f'marshal:{user.id}',
         action='MARSHAL_EVIDENCE_ATTACHED', resource_type='assignment', resource_id=str(item.id),
         correlation_id=correlation, details={'media_type': media_type, 'byte_size': len(content)}))
+    session.add(NotificationOutbox(property_id=item.property_id,
+        security_event_id=item.security_event_id, kind='MARSHAL_EVIDENCE_SUBMITTED',
+        destination=f'property:{item.property_id}:dispatchers',
+        dedupe_key=f'marshal-evidence:{item.id}:{idempotency_key or correlation}',
+        payload={'assignment_id': item.id, 'incident_id': item.security_event_id,
+                 'reporter_incident_id': item.reporter_incident_id, 'evidence_available': True}))
     try:
         await session.commit()
     except Exception:

@@ -33,7 +33,7 @@ it('integrates mobile sessions, reports, evidence, dashboard dispatch and marsha
   let token: string | null = null;
   const api = createApi(base, () => token, () => { token = null; });
   token = (await api.login('reader@example.test', password)).access_token;
-  expect((await api.profile()).properties).toEqual([{ id: 1, name: 'North residence', role: 'reporter' }]);
+  expect((await api.profile()).properties).toEqual([{ id: 1, name: 'North residence', role: 'reporter', address: '11 North Street', latitude: null, longitude: null }]);
   expect((await api.cameras(1))[0]?.id).toBe(1);
   await expect(api.cameras(2)).rejects.toMatchObject({ status: 403 });
   await expect(api.createIncident({ property_id: 2, incident_type: 'THEFT', address: 'Forbidden site' }, 'integration-forbidden')).rejects.toMatchObject({ status: 403 });
@@ -86,13 +86,30 @@ it('integrates mobile sessions, reports, evidence, dashboard dispatch and marsha
     });
     expect(response.status, await response.clone().text()).toBe(200); assignment = await response.json();
   }
-  expect((await api.incident(report.id)).dispatch?.status).toBe('PENDING_REVIEW');
+  const submitted = await api.incident(report.id);
+  expect(submitted.dispatch?.status).toBe('PENDING_REVIEW');
+  expect(submitted.dispatch?.timeline?.map(item => item.status)).toEqual(['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']);
   const ownerToken = (await createApi(base, () => null, () => {}).login('owner@example.test', password)).access_token;
   const review = await fetch(`${base}/api/v1/dispatch/offers/${assignment.id}/review?property_id=1`, {
     method: 'POST', headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ expected_version: assignment.version, approved: true, reason: 'Reviewed response and evidence' }),
+    body: JSON.stringify({ expected_version: assignment.version, approved: false, reason: 'Please verify the rear entrance.' }),
   });
   expect(review.status, await review.clone().text()).toBe(200);
+  assignment = await review.json();
+  expect(assignment.status).toBe('INVESTIGATING');
+  const returned = await api.incident(report.id);
+  expect(returned.dispatch?.timeline?.at(-1)?.status).toBe('INVESTIGATING');
+  const resubmitted = await fetch(`${base}/api/v1/dispatch/offers/${assignment.id}/progress`, {
+    method: 'POST', headers: { Authorization: `Bearer ${marshalToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: assignment.version, status: 'PENDING_REVIEW', review_summary: 'Rear entrance checked; no further concerns.' }),
+  });
+  expect(resubmitted.status, await resubmitted.clone().text()).toBe(200);
+  assignment = await resubmitted.json();
+  const finalReview = await fetch(`${base}/api/v1/dispatch/offers/${assignment.id}/review?property_id=1`, {
+    method: 'POST', headers: { Authorization: `Bearer ${ownerToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_version: assignment.version, approved: true, reason: 'Reviewed follow-up investigation' }),
+  });
+  expect(finalReview.status, await finalReview.clone().text()).toBe(200);
   const resolved = await api.incident(report.id);
   expect(resolved.status).toBe('RESOLVED'); expect(resolved.dispatch?.status).toBe('COMPLETED');
   expect((await (await fetch(casePath, { headers: { Cookie: cookie } })).json()).status).toBe('RESOLVED');
