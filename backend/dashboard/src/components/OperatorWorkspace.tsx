@@ -133,13 +133,16 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
   const validPosition = position && Number.isFinite(position.latitude) && Math.abs(position.latitude) <= 90 && Number.isFinite(position.longitude) && Math.abs(position.longitude) <= 180;
   const locationAge = position ? clock - Date.parse(position.updated_at) : NaN;
   const recentPosition = clock > 0 && Number.isFinite(locationAge) && locationAge >= -5000 && locationAge <= 30000;
+  const chatAssignmentId = assignment && ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.status)
+    ? assignment.id
+    : null;
   useEffect(() => {
-    if (!assignment || !['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.status)) { setChatMessages([]); return; }
+    if (chatAssignmentId === null) return;
     let alive = true;
-    const load = async () => { try { const result = await request<{ items: typeof chatMessages }>(`${path}/assignments/${assignment.id}/messages`); if (alive) setChatMessages(result.items); } catch { /* The incident panel reports access errors separately. */ } };
+    const load = async () => { try { const result = await request<{ items: typeof chatMessages }>(`${path}/assignments/${chatAssignmentId}/messages`); if (alive) setChatMessages(result.items); } catch { /* The incident panel reports access errors separately. */ } };
     void load(); const timer = window.setInterval(() => void load(), 3000);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [path, assignment?.id, assignment?.status]);
+  }, [path, chatAssignmentId]);
   return <section className="incident-panel incident-detail" aria-label="Incident details">
     <h2>{selected.source === 'camera' ? 'Camera incident' : 'Reported incident'} #{selected.source_id}</h2>
     {!data && !error && <p role="status">Loading incident…</p>}

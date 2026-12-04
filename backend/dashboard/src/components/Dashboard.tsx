@@ -9,6 +9,7 @@ import CameraStatus from './CameraStatus';
 import IncidentWorkspace from './IncidentWorkspace';
 import OperatorWorkspace from './OperatorWorkspace';
 import CameraOnboardingWizard from './CameraOnboardingWizard';
+import MqttInboxPanel from './MqttInboxPanel';
 import { dashboardBase, fetchDashboardData, mapTrack } from '../api';
 import type { DashboardData, PropertyAccess } from '../api';
 import type { Camera, PersonTrack, SecurityAlert, SecurityEvent, SystemStatus } from '../types';
@@ -25,7 +26,7 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
   const [streamConnected, setStreamConnected] = useState(false);
   const [overview, setOverview] = useState<DashboardData['overview']>({ total_incidents: 0, active_incidents: 0, critical_incidents: 0 });
   const [revision, setRevision] = useState(0);
-  const [view, setView] = useState<'monitoring' | 'incidents'>('monitoring');
+  const [view, setView] = useState<'monitoring' | 'incidents' | 'mqtt'>('monitoring');
   const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   
@@ -136,6 +137,9 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         <SOSPanel key={property.id} property={property} onChanged={() => setRevision(value => value + 1)} />
         <nav className="workspace-tabs" aria-label="Dashboard views"><button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}>Live monitoring</button>
           <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}>Incidents ({overview.total_incidents})</button>
+          {property.role === 'owner' && (
+            <button aria-pressed={view === 'mqtt'} onClick={() => setView('mqtt')}>MQTT Inbox</button>
+          )}
           {property.role !== 'reporter' && (
             <button type="button" onClick={() => { setView('monitoring'); setShowOnboarding((open) => !open); }}>
               {showOnboarding ? 'Hide camera wizard' : '+ Add camera'}
@@ -157,6 +161,9 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         {view === 'incidents' && (property.role === 'reporter'
           ? <IncidentWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} property={property} initialId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />
           : <OperatorWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} propertyId={property.id} initialCameraId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />)}
+        {view === 'mqtt' && property.role === 'owner' && (
+          <MqttInboxPanel key={property.id} propertyId={property.id} />
+        )}
         {view === 'monitoring' && <>
         {loading && <div className="empty-state">Loading dashboard data...</div>}
         {error && <div className="empty-state" role="alert">Unable to load dashboard data: {error}
