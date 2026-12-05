@@ -7,6 +7,7 @@ import subprocess
 
 from cryptography.fernet import Fernet
 import pytest
+import yaml
 
 from app.core.config import Settings
 from scripts.init_frigate_config import seed_config
@@ -110,6 +111,29 @@ def test_camera_config_and_secrets_are_mounted_by_both_services(compose_command)
     assert read_mount['read_only'] and not write_mount.get('read_only', False)
     for key, value in overrides.items():
         assert backend['environment'][key] == value
+
+def test_webcam_profile_keeps_existing_camera_and_transport_contract():
+    backend = Path(__file__).resolve().parents[1]
+    config_dir = backend / 'frigate' / 'config'
+    normal = yaml.safe_load((config_dir / 'frigate.yml').read_text())
+    webcam = yaml.safe_load((config_dir / 'webcam.yml').read_text())
+    assert set(webcam['cameras']) == set(webcam['go2rtc']['streams']) == {'laptop_camera'}
+    assert webcam['mqtt'] == normal['mqtt']
+    assert webcam['go2rtc']['streams']['laptop_camera'] == normal['go2rtc']['streams']['laptop_camera']
+    assert webcam['cameras']['laptop_camera']['ffmpeg'] == normal['cameras']['laptop_camera']['ffmpeg']
+
+
+def test_webcam_profile_compose_mount_and_readiness(compose_command):
+    services = render(compose_command, {
+        'FRIGATE_CONFIG_FILE': '../frigate/config/webcam.yml',
+        'RTSP_REQUIRED_PATHS': 'webcam',
+    })['services']
+    mount = next(volume for volume in services['frigate-config-init']['volumes']
+                 if volume['target'] == '/seed/frigate.yml')
+    assert Path(mount['source']).name == 'webcam.yml'
+    assert mount['read_only']
+    command = services['video-readiness']['command']
+    assert command[command.index('--paths') + 1] == 'webcam'
 
 
 @pytest.mark.parametrize('mode', ['expo', 'routing'])

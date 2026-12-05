@@ -70,6 +70,63 @@ docker compose --project-name securepulse-person1 --profile test-pattern --env-f
 
 Frigate supports `FRIGATE_` environment substitution using braces, such as `{FRIGATE_RTSP_URL}`. Compose expands `.env` for containers; it does not expand arbitrary `$VAR` syntax inside bind-mounted YAML. Keep any deployed credentials in ignored local env/secrets, not YAML.
 
+## Single built-in Windows webcam
+
+On the Windows camera PC, use Docker Desktop with Linux containers, Python and
+FFmpeg with DirectShow and `libx264`. Run Compose with the verified project name
+and private `.env` as above. For a new deployment, set:
+
+```dotenv
+FRIGATE_CONFIG_FILE=../frigate/config/webcam.yml
+RTSP_REQUIRED_PATHS=webcam
+```
+
+`FRIGATE_CONFIG_FILE` selects the initial template. Compose preserves an existing
+`/config/config.yaml` and its camera definitions. For an existing deployment,
+confirm its project and database and back up the active configuration. If it
+already defines `laptop_camera` with the `/webcam` source, use that definition.
+If the live configuration needs changing, arrange a reviewed config update on
+the camera host. Preserve existing volumes and camera records.
+
+Start the canonical services, with the sample publisher profile off. In a second
+PowerShell window at the repository root, list devices and copy the actual video
+device name into the second command. Leave this process running while testing.
+
+```powershell
+python backend/scripts/publish_windows_webcam.py --list
+python backend/scripts/publish_windows_webcam.py --device 'Integrated Camera'
+```
+
+From a separate PowerShell window, check the stream and service health:
+
+```powershell
+python backend/scripts/edge_operations.py sources --paths webcam
+Invoke-RestMethod http://127.0.0.1:18000/health/ready
+Invoke-RestMethod http://127.0.0.1:18000/health/edge
+```
+
+Use `--port` on the publisher and `--rtsp-port` on the source check if you
+changed the host RTSP port. Close other webcam apps and check Windows camera
+permissions for desktop apps if FFmpeg cannot open the camera. The profile
+uses the existing `laptop_camera` identifier, so the linked camera row must
+belong to the property visible to the Reporter account. Check that record
+before creating another one. A seed `front_door` row may still be listed from
+the database and will have no feed in this profile.
+
+Point Reporter Expo Go at the **Windows backend** using the existing
+[phone setup](environment-setup.md). If Metro runs on another computer, set
+`EXPO_PUBLIC_SERVER_URL` in the Reporter `.env` on that computer to the
+Windows API origin and restart Metro there. If the API is bound to a specific
+LAN interface, substitute that address in the health and acceptance checks.
+The phone connects to the backend for HLS. Frigate, go2rtc, MQTT, and RTSP
+can keep their local-only bindings. Before testing from the phone, confirm its
+browser can reach the backend's `/health` endpoint. In Reporter, open **Cameras**,
+select **Laptop Camera**, and start live video. Check `/health/edge` for an
+online `laptop_camera` with detection enabled, then do an authorized walk-through
+and confirm a new event appears in the correct property's activity. Use the
+[Reporter acceptance check](reporter-completion.md) to verify an authorized
+HLS stream decodes a frame.
+
 ## Smoke checks and evidence
 
 Run these only when Docker and a source are available:

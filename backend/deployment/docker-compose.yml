@@ -105,7 +105,7 @@ services:
     command: ["python", "/opt/init_frigate_config.py"]
     volumes:
       - frigate_config:/config
-      - ../frigate/config/frigate.yml:/seed/frigate.yml:ro
+      - ${FRIGATE_CONFIG_FILE:-../frigate/config/frigate.yml}:/seed/frigate.yml:ro
       - ../scripts/init_frigate_config.py:/opt/init_frigate_config.py:ro
 
   frigate:
