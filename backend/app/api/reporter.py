@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 import jwt
 from fastapi import APIRouter, Depends, File, Header, Query, Response, UploadFile
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload, selectinload
 from starlette.concurrency import run_in_threadpool
@@ -450,7 +450,9 @@ async def _incident_response(
 async def _latest_dispatch(incident_id: int, session: AsyncSession) -> Assignment | None:
     return await session.scalar(select(Assignment).options(selectinload(Assignment.events)).where(
         Assignment.reporter_incident_id == incident_id
-    ).order_by(Assignment.offered_at.desc(), Assignment.id.desc()))
+    ).order_by(case((Assignment.status.in_(['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW']), 0),
+                    (Assignment.status == 'OFFERED', 1), else_=2),
+                Assignment.offered_at.desc(), Assignment.id.desc()))
 
 
 @router.post("/reporter/incidents", response_model=ReporterIncidentResponse, status_code=201)

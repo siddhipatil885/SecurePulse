@@ -15,8 +15,8 @@
         "com.apple.developer.usernotifications.time-sensitive": true
       },
       "infoPlist": {
-        "NSLocationWhenInUseUsageDescription": "SecurePulse shares your location with your dispatcher while you are responding to an active assignment.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "SecurePulse shares your location with your dispatcher during an active response, including while the app is in the background.",
+        "NSLocationWhenInUseUsageDescription": "SecurePulse uses your current location to rank nearby emergency offers while you are on duty and during active responses.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "When you are on duty or responding, SecurePulse refreshes your location for nearby dispatch, including while the app is in the background.",
         "UIBackgroundModes": ["location", "remote-notification"]
       }
     },
@@ -56,8 +56,8 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "SecurePulse shares your location with your dispatcher while you are responding to an active assignment.",
-          "locationAlwaysAndWhenInUsePermission": "SecurePulse shares your location with your dispatcher during an active response, including while the app is in the background.",
+          "locationWhenInUsePermission": "SecurePulse uses your current location to rank nearby emergency offers while you are on duty and during active responses.",
+          "locationAlwaysAndWhenInUsePermission": "When you are on duty or responding, SecurePulse refreshes your location for nearby dispatch, including while the app is in the background.",
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true
         }

@@ -150,6 +150,18 @@ class AvailabilityUpdate(BaseModel):
     property_id: int = Field(gt=0)
     on_duty: bool
     available: bool
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100000)
+    captured_at: datetime | None = None
+
+    @model_validator(mode="after")
+    def validate_location(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Provide both location coordinates.")
+        if self.latitude is not None and self.captured_at is None:
+            raise ValueError("A location timestamp is required with coordinates.")
+        return self
 
 
 class DispatchRequest(BaseModel):

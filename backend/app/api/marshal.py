@@ -27,6 +27,7 @@ from app.models import (Assignment, AssignmentEvent, AssignmentMessage, AuditRec
 from app.models.operations import NotificationOutbox
 from app.repositories.dispatch import DispatchRepository
 from app.services.dispatch_service import DispatchService
+from app.services.location import distance_metres, estimate_eta_seconds
 
 router = APIRouter(prefix='/marshal', tags=['marshal'])
 
@@ -72,9 +73,17 @@ async def workspace(user: User = Depends(get_reporter), session: AsyncSession = 
     if updated and updated.tzinfo is None:
         updated = updated.replace(tzinfo=timezone.utc)
     fresh = bool(updated and updated >= datetime.now(timezone.utc) - timedelta(minutes=5))
+    properties = (await session.execute(select(Property, PropertyMembership).join(
+        PropertyMembership, PropertyMembership.property_id == Property.id).where(
+        PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True),
+        PropertyMembership.role == 'marshal', Property.active.is_(True)
+    ).order_by((Property.id == profile.property_id).desc(), Property.name))).all()
     return {'property_id': property_record.id, 'property_name': property_record.name,
             'verification_status': profile.verification_status,
             'service_area': profile.service_area, 'capacity': profile.capacity,
+            'territory': [{'property_id': shop.id, 'property_name': shop.name,
+                           'primary': shop.id == profile.property_id}
+                          for shop, _membership in properties],
             'on_duty': bool(fresh and availability.on_duty),
             'available': bool(fresh and availability.available)}
 
@@ -107,7 +116,22 @@ async def describe(item: Assignment, session: AsyncSession):
         MarshalEvidence.assignment_id == item.id).order_by(MarshalEvidence.created_at, MarshalEvidence.id))).all()
     evidence = [{'id': row.id, 'name': row.original_filename, 'media_type': row.media_type, 'source': 'marshal'}
                 for row in uploaded]
+    distance_m = None
+    eta_seconds = None
+    if (availability and availability.latitude is not None and availability.longitude is not None
+            and availability.location_accuracy_m is not None and availability.location_accuracy_m <= 100):
+        updated_at = availability.location_updated_at
+        if updated_at and updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        if updated_at and updated_at >= datetime.now(timezone.utc) - timedelta(minutes=2):
+            latitude = getattr(incident, 'latitude', None) if getattr(incident, 'latitude', None) is not None else property_record.latitude
+            longitude = getattr(incident, 'longitude', None) if getattr(incident, 'longitude', None) is not None else property_record.longitude
+            if latitude is not None and longitude is not None:
+                distance_m = round(distance_metres(availability.latitude, availability.longitude, latitude, longitude))
+                eta_seconds = estimate_eta_seconds(distance_m, availability.location_speed_mps)
     return {'id': item.id, 'property_id': item.property_id, 'property_name': property_record.name,
+            'cross_property': item.property_id != (await session.scalar(select(MarshalProfile.property_id).where(MarshalProfile.id == item.marshal_profile_id))),
+            'distance_m': distance_m, 'eta_seconds': eta_seconds,
             'status': item.status, 'version': item.version, 'expires_at': item.expires_at,
             'offered_at': item.offered_at, 'closed_at': item.closed_at,
             'required_capabilities': item.required_capabilities or [],

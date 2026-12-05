@@ -23,6 +23,7 @@ from app.models import (
     User,
 )
 from app.repositories.dispatch import DispatchRepository
+from app.services.location import distance_metres
 
 ACTIVE_ASSIGNMENT_STATUSES = ("ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW")
 ALL_ACTIVE_ASSIGNMENT_STATUSES = ("OFFERED", *ACTIVE_ASSIGNMENT_STATUSES)
@@ -692,7 +693,6 @@ class DispatchService:
             required_capabilities,
             priority,
         )
-
         if not eligible or attempt_count >= max_attempts:
             reason = "No eligible marshal is currently available"
             if attempt_count >= max_attempts:
@@ -759,6 +759,20 @@ class DispatchService:
             required_capabilities,
             priority,
         )
+        if incident.incident_type == "SOS" and incident.latitude is not None and incident.longitude is not None:
+            now = datetime.now(timezone.utc)
+            located = []
+            for profile in eligible:
+                location = await self.session.get(MarshalAvailability, profile.id)
+                recorded = location.location_updated_at if location else None
+                if recorded and recorded.tzinfo is None:
+                    recorded = recorded.replace(tzinfo=timezone.utc)
+                if (location and location.latitude is not None and location.longitude is not None
+                        and location.location_accuracy_m is not None and location.location_accuracy_m <= 100
+                        and recorded and recorded >= now - timedelta(minutes=2)):
+                    located.append((distance_metres(location.latitude, location.longitude,
+                        incident.latitude, incident.longitude), profile.id, profile))
+            eligible = [profile for _distance, _id, profile in sorted(located)]
         if not eligible or attempts >= 20:
             dedupe_key = f"reporter-incident:{reporter_incident_id}:no-eligible:{attempts}"
             existing = await self.session.scalar(select(NotificationOutbox.id).where(
@@ -776,16 +790,23 @@ class DispatchService:
                 ))
             return None
 
-        marshal = eligible[0]
-        return await self.create_offer(
-            reporter_incident_id=reporter_incident_id,
-            property_id=property_id,
-            marshal_profile_id=marshal.id,
-            expires_in_seconds=expires_in_seconds,
-            idempotency_key=f"reporter-dispatch:{reporter_incident_id}:attempt:{attempts + 1}:marshal:{marshal.id}",
-            actor_subject=actor_subject,
-            required_capabilities=required_capabilities,
-        )
+        # SOS offers are sent in groups of three. `create_offer(broadcast=True)`
+        # permits parallel outstanding offers while the source incident lock
+        # and first-accept cancellation keep claiming atomic.
+        candidates = eligible[:3] if incident.incident_type == "SOS" else eligible[:1]
+        offers = []
+        for offset, marshal in enumerate(candidates):
+            offers.append(await self.create_offer(
+                reporter_incident_id=reporter_incident_id,
+                property_id=property_id,
+                marshal_profile_id=marshal.id,
+                expires_in_seconds=expires_in_seconds,
+                idempotency_key=f"reporter-dispatch:{reporter_incident_id}:attempt:{attempts + offset + 1}:marshal:{marshal.id}",
+                actor_subject=actor_subject,
+                broadcast=incident.incident_type == "SOS",
+                required_capabilities=required_capabilities,
+            ))
+        return offers[0] if offers else None
 
     async def create_team_offers(
         self,

@@ -204,7 +204,7 @@ async def test_offer_can_target_reporter_incident(factory):
 async def test_reporter_decline_automatically_reassigns_and_audits_history(factory):
     async with factory() as session:
         incident = await session.get(ReporterIncident, 1)
-        incident.incident_type = "SOS"
+        incident.incident_type = "THEFT"
         first = await DispatchService(session).dispatch_next_reporter(
             reporter_incident_id=1, property_id=1, expires_in_seconds=60,
             actor_subject="reporter:3", correlation_id="sos-first-offer")
@@ -232,7 +232,7 @@ async def test_reporter_decline_automatically_reassigns_and_audits_history(facto
 async def test_reporter_offer_timeout_reassigns_and_duplicate_timeout_is_safe(factory):
     async with factory() as session:
         incident = await session.get(ReporterIncident, 1)
-        incident.incident_type = "SOS"
+        incident.incident_type = "THEFT"
         first = await DispatchService(session).dispatch_next_reporter(
             reporter_incident_id=1, property_id=1, expires_in_seconds=60,
             actor_subject="reporter:3", correlation_id="sos-timeout-first")
@@ -256,10 +256,58 @@ async def test_reporter_offer_timeout_reassigns_and_duplicate_timeout_is_safe(fa
 
 
 @pytest.mark.asyncio
-async def test_reporter_reassignment_exhaustion_escalates_without_loop(factory):
+async def test_sos_dispatch_offers_three_nearest_then_advances_and_claims_once(factory):
     async with factory() as session:
         incident = await session.get(ReporterIncident, 1)
         incident.incident_type = "SOS"
+        incident.latitude, incident.longitude = 18.52, 73.85
+        now = datetime.now(timezone.utc)
+        longitudes = {1: 73.8501, 2: 73.8600, 3: 73.8502, 4: 73.8503, 5: 73.8504}
+        for profile_id in range(1, 6):
+            if profile_id > 2:
+                session.add(User(id=profile_id, subject=f"marshal:{profile_id}",
+                    email=f"marshal{profile_id}@example.test"))
+                await session.flush()
+                session.add_all([
+                    MarshalProfile(id=profile_id, user_id=profile_id, property_id=1,
+                        active=True, capacity=1, verification_status="APPROVED"),
+                    PropertyMembership(user_id=profile_id, property_id=1, role="marshal", active=True),
+                    MarshalAvailability(marshal_profile_id=profile_id, on_duty=True, available=True,
+                        updated_at=now, latitude=18.52, longitude=longitudes[profile_id],
+                        location_updated_at=now, location_accuracy_m=10),
+                ])
+            else:
+                availability = await session.get(MarshalAvailability, profile_id)
+                availability.latitude, availability.longitude = 18.52, longitudes[profile_id]
+                availability.location_updated_at = now
+        await session.flush()
+        service = DispatchService(session)
+        first = await service.dispatch_next_reporter(reporter_incident_id=1, property_id=1,
+            expires_in_seconds=60, actor_subject="reporter:1", correlation_id="sos-batch-1")
+        offers = (await session.scalars(select(Assignment).where(
+            Assignment.reporter_incident_id == 1, Assignment.status == "OFFERED").order_by(Assignment.id))).all()
+        assert first is not None and len(offers) == 3
+        assert {offer.marshal_profile_id for offer in offers} == {1, 3, 4}
+        for offer in offers:
+            await service.respond(offer_id=offer.id, user_id=offer.marshal_profile_id,
+                accept=False, expected_version=offer.version,
+                actor_subject=f"marshal:{offer.marshal_profile_id}")
+        next_offers = (await session.scalars(select(Assignment).where(
+            Assignment.reporter_incident_id == 1, Assignment.status == "OFFERED").order_by(Assignment.id))).all()
+        assert {offer.marshal_profile_id for offer in next_offers} == {2, 5}
+        winner = next(offer for offer in next_offers if offer.marshal_profile_id == 5)
+        await service.respond(offer_id=winner.id, user_id=5, accept=True,
+            expected_version=winner.version, actor_subject="marshal:5")
+        await session.flush()
+        assert winner.status == "ACCEPTED"
+        assert all(offer.status == "CANCELLED" for offer in next_offers if offer.id != winner.id)
+
+
+@pytest.mark.asyncio
+async def test_reporter_reassignment_exhaustion_escalates_without_loop(factory):
+    async with factory() as session:
+        incident = await session.get(ReporterIncident, 1)
+        incident.incident_type = "THEFT"
         first = await DispatchService(session).dispatch_next_reporter(
             reporter_incident_id=1, property_id=1, expires_in_seconds=60,
             actor_subject="reporter:3", correlation_id="sos-exhaust-first")
@@ -285,7 +333,7 @@ async def test_reporter_reassignment_exhaustion_escalates_without_loop(factory):
 async def test_reporter_decline_escalates_when_other_responder_is_unavailable(factory):
     async with factory() as session:
         incident = await session.get(ReporterIncident, 1)
-        incident.incident_type = "SOS"
+        incident.incident_type = "THEFT"
         second_availability = await session.get(MarshalAvailability, 2)
         second_availability.on_duty = False
         first = await DispatchService(session).dispatch_next_reporter(
@@ -305,7 +353,7 @@ async def test_reporter_decline_escalates_when_other_responder_is_unavailable(fa
 async def test_reporter_timeout_worker_reassigns_once(factory):
     async with factory() as session:
         incident = await session.get(ReporterIncident, 1)
-        incident.incident_type = "SOS"
+        incident.incident_type = "THEFT"
         offer = await DispatchService(session).dispatch_next_reporter(
             reporter_incident_id=1, property_id=1, expires_in_seconds=60,
             actor_subject="reporter:3", correlation_id="sos-worker-timeout")
@@ -325,7 +373,7 @@ async def test_reporter_timeout_worker_reassigns_once(factory):
 async def test_failed_reassignment_transaction_does_not_commit_decline(factory):
     async with factory() as session:
         incident = await session.get(ReporterIncident, 1)
-        incident.incident_type = "SOS"
+        incident.incident_type = "THEFT"
         first = await DispatchService(session).dispatch_next_reporter(
             reporter_incident_id=1, property_id=1, expires_in_seconds=60,
             actor_subject="reporter:3", correlation_id="sos-rollback-first")

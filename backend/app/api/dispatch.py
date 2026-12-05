@@ -25,6 +25,10 @@ class AssignmentChatMessage(BaseModel):
     client_message_id: str = Field(min_length=8, max_length=80)
 
 
+class MarshalTerritoryUpdate(BaseModel):
+    property_ids: list[int] = Field(min_length=1, max_length=100)
+
+
 async def chat_assignment(offer_id: int, property_id: int, user: User, session: AsyncSession):
     item = await session.scalar(select(Assignment).where(Assignment.id == offer_id,
         Assignment.property_id == property_id))
@@ -170,6 +174,56 @@ async def set_marshal_capabilities(marshal_profile_id: int, body: MarshalCapabil
             'capabilities': body.capabilities}
 
 
+@router.put('/marshals/{marshal_profile_id}/territory')
+async def set_marshal_territory(marshal_profile_id: int, body: MarshalTerritoryUpdate,
+        property_id: int = Query(ge=1), user: User = Depends(get_reporter),
+        session: AsyncSession = Depends(get_session)):
+    """Manage a marshal's coverage only where the operator is authorized."""
+    await require_role(session, user.id, property_id, {'owner', 'dispatcher'})
+    profile = await session.scalar(select(MarshalProfile).where(
+        MarshalProfile.id == marshal_profile_id, MarshalProfile.active.is_(True)).with_for_update())
+    marshal_user = await session.get(User, profile.user_id) if profile else None
+    target_ids = set(body.property_ids)
+    if profile is None or marshal_user is None or not marshal_user.active:
+        raise ApplicationError('MARSHAL_NOT_FOUND', 'An active marshal account is required.', 404)
+    if property_id != profile.property_id or profile.property_id not in target_ids:
+        raise ApplicationError('INVALID_MARSHAL_TERRITORY', 'Include the marshal primary property and manage the profile from that property.', 422)
+    if len(target_ids) != len(body.property_ids):
+        raise ApplicationError('INVALID_MARSHAL_TERRITORY', 'Each property can appear only once.', 422)
+    existing = (await session.scalars(select(PropertyMembership).where(
+        PropertyMembership.user_id == profile.user_id))).all()
+    affected_ids = target_ids | {row.property_id for row in existing
+        if row.role == 'marshal' and row.active}
+    for target_id in affected_ids:
+        await require_role(session, user.id, target_id, {'owner', 'dispatcher'})
+    properties = (await session.scalars(select(Property).where(
+        Property.id.in_(target_ids), Property.active.is_(True)))).all()
+    if {row.id for row in properties} != target_ids:
+        raise ApplicationError('PROPERTY_NOT_FOUND', 'Every territory property must be active and available.', 404)
+    by_property = {row.property_id: row for row in existing}
+    for target_id in target_ids:
+        membership = by_property.get(target_id)
+        if membership is not None and membership.role != 'marshal':
+            raise ApplicationError('MEMBERSHIP_CONFLICT', 'A marshal cannot replace another property role.', 409)
+        if membership is None:
+            session.add(PropertyMembership(user_id=profile.user_id, property_id=target_id,
+                role='marshal', active=True))
+        else:
+            membership.active = True
+    for target_id, membership in by_property.items():
+        if membership.role == 'marshal' and target_id not in target_ids:
+            membership.active = False
+    for target_id in sorted(affected_ids):
+        session.add(AuditRecord(property_id=target_id, actor_subject=f'reporter:{user.id}',
+            action='MARSHAL_TERRITORY_UPDATED', resource_type='marshal_profile',
+            resource_id=str(marshal_profile_id), correlation_id=hashlib.sha256(
+                f'{user.id}:{marshal_profile_id}:{sorted(target_ids)}:{target_id}'.encode()).hexdigest(),
+            details={'property_ids': sorted(target_ids), 'primary_property_id': profile.property_id}))
+    await session.commit()
+    return {'marshal_profile_id': profile.id, 'primary_property_id': profile.property_id,
+            'property_ids': sorted(target_ids)}
+
+
 @router.get('/assignment', response_model=OfferView | None)
 async def current_assignment(property_id: int = Query(ge=1), incident_id: int | None = Query(None, ge=1),
                              reporter_incident_id: int | None = Query(None, ge=1),
@@ -262,6 +316,14 @@ async def update_availability(body: AvailabilityUpdate, user: User = Depends(get
         session.add(availability)
     availability.on_duty, availability.available = body.on_duty, body.available
     availability.updated_at = datetime.now(timezone.utc)
+    if body.latitude is not None and body.longitude is not None and body.captured_at is not None:
+        captured = body.captured_at.replace(tzinfo=timezone.utc) if body.captured_at.tzinfo is None else body.captured_at.astimezone(timezone.utc)
+        now = datetime.now(timezone.utc)
+        if captured > now + timedelta(minutes=5) or captured < now - timedelta(minutes=2):
+            raise ApplicationError('STALE_MARSHAL_LOCATION', 'Capture a fresh location to update dispatch proximity.', 422)
+        availability.latitude, availability.longitude = body.latitude, body.longitude
+        availability.location_accuracy_m = body.accuracy_m
+        availability.location_updated_at = captured
     await session.commit()
     return profile
 

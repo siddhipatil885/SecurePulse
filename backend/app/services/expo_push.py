@@ -48,8 +48,14 @@ class ExpoPushWorker:
         destination = row.destination or ''
         if destination.startswith('marshal:'):
             try:
-                profile = await session.get(MarshalProfile, int(destination.split(':')[1]))
-                if profile and profile.active and profile.property_id == row.property_id:
+                profile = await session.scalar(select(MarshalProfile).join(
+                    PropertyMembership, PropertyMembership.user_id == MarshalProfile.user_id
+                ).join(Property, Property.id == PropertyMembership.property_id).where(
+                    MarshalProfile.id == int(destination.split(':')[1]),
+                    MarshalProfile.active.is_(True), PropertyMembership.property_id == row.property_id,
+                    PropertyMembership.role == 'marshal', PropertyMembership.active.is_(True),
+                    Property.active.is_(True)))
+                if profile:
                     candidates.add(profile.user_id)
             except ValueError:
                 pass
