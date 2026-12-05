@@ -84,11 +84,13 @@ async def test_concurrent_reporter_timeout_reassignment_has_one_winner(database)
             verification_status="APPROVED") for user in marshal_users]
         session.add_all(profiles)
         await session.flush()
-        for user, profile in zip(marshal_users, profiles):
+        now = datetime.now(timezone.utc)
+        for index, (user, profile) in enumerate(zip(marshal_users, profiles)):
             session.add_all([
                 PropertyMembership(user_id=user.id, property_id=property.id, role="marshal"),
-                MarshalAvailability(marshal_profile_id=profile.id, on_duty=True, available=True,
-                    updated_at=datetime.now(timezone.utc)),
+                MarshalAvailability(marshal_profile_id=profile.id, on_duty=True, available=index == 0,
+                    updated_at=now, latitude=18.52, longitude=73.8501 + index * 0.0001,
+                    location_updated_at=now, location_accuracy_m=10),
             ])
         incident = ReporterIncident(reporter_user_id=reporter.id, property_id=property.id,
             incident_type="SOS", status="RECEIVED", address="Acceptance location",
@@ -98,6 +100,10 @@ async def test_concurrent_reporter_timeout_reassignment_has_one_winner(database)
         first = await DispatchService(session).dispatch_next_reporter(
             reporter_incident_id=incident.id, property_id=property.id, expires_in_seconds=60,
             actor_subject=f"reporter:{reporter.id}", correlation_id=uuid4().hex)
+        assert first is not None
+        # The backup becomes eligible after the original SOS offer.
+        backup = await session.get(MarshalAvailability, profiles[1].id)
+        backup.available = True
         first.expires_at = datetime.now(timezone.utc)
         first_id, incident_id = first.id, incident.id
         await session.commit()
