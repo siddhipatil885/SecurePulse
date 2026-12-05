@@ -152,7 +152,7 @@ class ExpoPushWorker:
                     report_id = payload.get('reporter_incident_id')
                     event_id = row.security_event_id or payload.get('incident_id')
                     kind = 'reporter_incident' if report_id else 'camera_event' if event_id else 'home'
-                    is_assignment_offer = row.kind == 'ASSIGNMENT_OFFERED' and destination.startswith('marshal:')
+                    is_assignment_offer = row.kind == 'ASSIGNMENT_OFFERED' and (row.destination or '').startswith('marshal:')
                     assignment_id = payload.get('assignment_id') if is_assignment_offer else None
                     notification_type = self.notification_type(row.kind, payload)
                     urgent = notification_type in {'emergency_sos', 'escalation', 'marshal_assignment'}

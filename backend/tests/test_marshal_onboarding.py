@@ -31,6 +31,14 @@ def files():
     return {'portrait': ('face.jpg', photo(), 'image/jpeg'), 'id_front': ('id.jpg', photo(), 'image/jpeg')}
 
 
+@pytest.fixture(autouse=True)
+def enforce_onboarding(monkeypatch):
+    settings = Settings(_env_file=None, marshal_onboarding_required=True)
+    monkeypatch.setattr('app.api.dispatch.get_settings', lambda: settings)
+    monkeypatch.setattr('app.repositories.dispatch.get_settings', lambda: settings)
+    monkeypatch.setattr('app.services.dispatch_service.get_settings', lambda: settings)
+
+
 @pytest.fixture
 def settings(tmp_path, monkeypatch):
     value = Settings(marshal_identity_key=Fernet.generate_key().decode(), marshal_identity_root=str(tmp_path / 'identity'), marshal_identity_insecure_test_mode=True)

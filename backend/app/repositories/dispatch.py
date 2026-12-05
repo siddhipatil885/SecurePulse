@@ -6,6 +6,8 @@ import random
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
+
 from app.models import (
     Assignment,
     AssignmentEvent,
@@ -182,7 +184,6 @@ class DispatchRepository:
             )
             .where(
                 MarshalProfile.active.is_(True),
-                MarshalProfile.verification_status == 'APPROVED',
                 User.active.is_(True),
                 PropertyMembership.active.is_(True),
                 PropertyMembership.role == "marshal",
@@ -193,6 +194,9 @@ class DispatchRepository:
             )
             .order_by(active_load, MarshalProfile.id)
         )
+
+        if get_settings().marshal_onboarding_required:
+            statement = statement.where(MarshalProfile.verification_status == 'APPROVED')
 
         if excluded_profile_ids:
             statement = statement.where(

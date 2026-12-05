@@ -99,6 +99,31 @@ def test_supported_notification_types_and_safe_copy():
 
 
 @pytest.mark.asyncio
+async def test_marshal_offer_uses_assignment_alarm(factory):
+    row_id = await seed(factory)
+    async with factory() as session:
+        row = await session.get(NotificationOutbox, row_id)
+        row.kind = 'ASSIGNMENT_OFFERED'
+        row.destination = 'marshal:1'
+        row.payload = {'assignment_id': 42, 'reporter_incident_id': 1}
+        session.add(NotificationPreference(user_id=1, category='DISPATCH_UPDATES', enabled=True))
+        await session.commit()
+
+    messages = []
+
+    def handler(request):
+        messages.extend(json.loads(request.content))
+        return httpx.Response(200, json={'data': [{'status': 'ok', 'id': 'offer-ticket'}]})
+
+    worker = ExpoPushWorker(factory, transport=httpx.MockTransport(handler))
+    await worker.run_once()
+    assert len(messages) == 1
+    assert messages[0]['data']['assignment_id'] == 42
+    assert messages[0]['channelId'] == 'dispatch-alerts'
+    assert messages[0]['sound'] == 'assignment-alarm.wav'
+
+
+@pytest.mark.asyncio
 async def test_opt_out_and_revoked_membership_prevent_delivery(factory):
     row_id = await seed(factory, enabled=False)
     worker = ExpoPushWorker(factory, transport=httpx.MockTransport(lambda request: pytest.fail('Unexpected push')))

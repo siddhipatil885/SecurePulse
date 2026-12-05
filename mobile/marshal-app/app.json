@@ -70,7 +70,9 @@
         "photosPermission": "Choose your profile and government ID photos for private administrator review.",
         "cameraPermission": "Take a clear face photo for your marshal onboarding.",
         "microphonePermission": false
-      }]
+      }],
+      "expo-status-bar",
+      "expo-video"
     ]
   }
 }

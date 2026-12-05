@@ -90,6 +90,9 @@ async def trigger_sos(session, property_id, user, key, actor=None, *, descriptio
     session.add(NotificationOutbox(property_id=property_id, kind="SOS_RECEIVED",
         destination=f"property:{property_id}:dispatchers", dedupe_key=f"sos:{incident.id}:urgent",
         payload={"reporter_incident_id": incident.id, "priority": "CRITICAL", "status": "RECEIVED"}))
+    session.add(NotificationOutbox(property_id=property_id, kind="SOS_OWNER_RECEIPT",
+        destination=f"reporter:{user.id}", dedupe_key=f"sos:{incident.id}:owner-receipt",
+        payload={"reporter_incident_id": incident.id, "status": "RECEIVED"}))
     try:
         # Dispatch is isolated so a dispatch-domain rejection does not erase the
         # emergency receipt. Database/outbox failures still abort the transaction.

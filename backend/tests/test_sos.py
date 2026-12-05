@@ -78,6 +78,10 @@ async def test_button_auth_scope_retries_revocation_and_owner_revocation(site):
         member = await session.scalar(select(PropertyMembership).where(PropertyMembership.user_id == 1, PropertyMembership.property_id == 1))
         member.active = False; await session.commit()
     assert (await client.post(device["press_url"], headers=headers)).status_code == 403
+    async with factory() as session:
+        member = await session.get(PropertyMembership, member.id); member.active = True; await session.commit()
+    assert (await client.delete(ROOT + f'/properties/1/panic-buttons/{device["id"]}')).status_code == 204
+    assert (await client.post(device["press_url"], headers=headers)).status_code == 403
 
 
 @pytest.mark.asyncio
@@ -95,10 +99,6 @@ async def test_invalid_panic_credentials_are_throttled_but_valid_emergency_is_no
     valid = await client.post(button["press_url"], headers={
         "X-Panic-Token": button["token"], "X-Idempotency-Key": "valid-button-key-1111"})
     assert valid.status_code == 201
-    async with factory() as session:
-        member = await session.get(PropertyMembership, member.id); member.active = True; await session.commit()
-    assert (await client.delete(ROOT + f'/properties/1/panic-buttons/{device["id"]}')).status_code == 204
-    assert (await client.post(device["press_url"], headers=headers)).status_code == 403
 
 @pytest.mark.asyncio
 async def test_coordinates_validation_and_backward_compatible_edit(site):

@@ -79,7 +79,8 @@ def test_production_auth_requires_secret() -> None:
         Settings(app_env="production", auth_enabled=True, jwt_secret="")
 
 
-def test_fake_notification_delivery_is_explicit_and_development_only() -> None:
+def test_fake_notification_delivery_is_explicit_and_development_only(monkeypatch) -> None:
+    monkeypatch.setenv("MARSHAL_ONBOARDING_REQUIRED", "true")
     assert Settings(_env_file=None).dispatch_notification_provider == "disabled"
     assert Settings(_env_file=None, dispatch_notification_provider="recording-fake").dispatch_notification_provider == "recording-fake"
     with pytest.raises(ValidationError, match="development-only"):

@@ -94,6 +94,7 @@ async def factory():
             service_area="South",
             capacity=1,
         )
+        now = datetime.now(timezone.utc)
 
         session.add_all(
             [
@@ -113,13 +114,13 @@ async def factory():
                     marshal_profile_id=1,
                     on_duty=True,
                     available=True,
-                    updated_at=datetime.now(timezone.utc),
+                    updated_at=now,
                 ),
                 MarshalAvailability(
                     marshal_profile_id=2,
                     on_duty=True,
                     available=True,
-                    updated_at=datetime.now(timezone.utc),
+                    updated_at=now,
                 ),
                 SecurityEvent(
                     id=1,
@@ -328,6 +329,7 @@ async def test_failed_reassignment_transaction_does_not_commit_decline(factory):
         first = await DispatchService(session).dispatch_next_reporter(
             reporter_incident_id=1, property_id=1, expires_in_seconds=60,
             actor_subject="reporter:3", correlation_id="sos-rollback-first")
+        first_id = first.id
         await session.commit()
         await session.execute(text("""CREATE TRIGGER reject_second_marshal_offer
             BEFORE INSERT ON notification_outbox WHEN NEW.destination = 'marshal:2'
@@ -339,13 +341,13 @@ async def test_failed_reassignment_transaction_does_not_commit_decline(factory):
                 accept=False, expected_version=1, actor_subject="marshal:1")
         assert error.value.code == "DISPATCH_CONFLICT"
         await session.rollback()
-        persisted = await session.get(Assignment, first.id)
+        persisted = await session.get(Assignment, first_id)
         active = await session.scalar(select(Assignment.id).where(
             Assignment.reporter_incident_id == 1,
             Assignment.status.in_(["OFFERED", "ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW"])))
         await session.commit()
         assert persisted.status == "OFFERED"
-        assert active == first.id
+        assert active == first_id
 
 
 @pytest.mark.asyncio
@@ -360,6 +362,27 @@ async def test_shared_fleet_requires_target_membership_and_certified_capability(
                 address="2 Shared Street", latitude=18.52, longitude=73.85, status="RECEIVED",
                 idempotency_key="shared-incident-2"),
         ])
+        await session.commit()
+
+        service = DispatchService(session)
+        with pytest.raises(ApplicationError) as missing:
+            await service.create_offer(reporter_incident_id=2, property_id=2, marshal_profile_id=1,
+                expires_in_seconds=60, idempotency_key="shared-cap-key", actor_subject="dispatcher:2",
+                required_capabilities={"MEDICAL"})
+        assert missing.value.code == "MARSHAL_CAPABILITY_MISMATCH"
+
+        session.add(MarshalPropertyCapability(marshal_profile_id=1, property_id=2,
+            capability="MEDICAL", assigned_by="dispatcher:2"))
+        await session.flush()
+        eligible = await DispatchService(session).repository.eligible_marshals(
+            2, datetime.now(timezone.utc) - timedelta(minutes=5), required_capabilities={"MEDICAL"})
+        assert [profile.id for profile in eligible] == [1]
+
+        offer = await service.create_offer(reporter_incident_id=2, property_id=2, marshal_profile_id=1,
+            expires_in_seconds=60, idempotency_key="shared-cap-key", actor_subject="dispatcher:2",
+            required_capabilities={"MEDICAL"})
+        assert offer.property_id == 2
+        assert offer.required_capabilities == ["MEDICAL"]
         await session.commit()
 
 
@@ -406,27 +429,6 @@ async def test_offer_acceptance_rechecks_marshal_availability(factory):
                 expected_version=offer.version, actor_subject="marshal:1")
         assert unavailable.value.code == "MARSHAL_UNAVAILABLE"
         assert offer.status == "OFFERED"
-
-        service = DispatchService(session)
-        with pytest.raises(ApplicationError) as missing:
-            await service.create_offer(reporter_incident_id=2, property_id=2, marshal_profile_id=1,
-                expires_in_seconds=60, idempotency_key="shared-cap-key", actor_subject="dispatcher:2",
-                required_capabilities={"MEDICAL"})
-        assert missing.value.code == "MARSHAL_CAPABILITY_MISMATCH"
-
-        session.add(MarshalPropertyCapability(marshal_profile_id=1, property_id=2,
-            capability="MEDICAL", assigned_by="dispatcher:2"))
-        await session.flush()
-        eligible = await DispatchService(session).repository.eligible_marshals(
-            2, datetime.now(timezone.utc) - timedelta(minutes=5), required_capabilities={"MEDICAL"})
-        assert [profile.id for profile in eligible] == [1]
-
-        offer = await service.create_offer(reporter_incident_id=2, property_id=2, marshal_profile_id=1,
-            expires_in_seconds=60, idempotency_key="shared-cap-key", actor_subject="dispatcher:2",
-            required_capabilities={"MEDICAL"})
-        assert offer.property_id == 2
-        assert offer.required_capabilities == ["MEDICAL"]
-        await session.commit()
 
 
 @pytest.mark.asyncio

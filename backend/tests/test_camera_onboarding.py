@@ -160,7 +160,8 @@ def test_camera_credentials_encrypt_decrypt_and_fail_closed_in_production() -> N
     assert "top-secret-pw" not in sanitized
     assert (host, port, scheme) == ("192.168.1.60", 554, "rtsp")
 
-    prod_settings = Settings(app_env="production", auth_enabled=True, jwt_secret=SECRET, database_url="postgresql://u:p@h/db")
+    prod_settings = Settings(app_env="production", auth_enabled=True, jwt_secret=SECRET,
+        database_url="postgresql://u:p@h/db", marshal_onboarding_required=True)
     with pytest.raises(ApplicationError) as err:
         encrypt_camera_credentials("camadmin", "top-secret-pw", prod_settings)
     assert err.value.status_code == 503

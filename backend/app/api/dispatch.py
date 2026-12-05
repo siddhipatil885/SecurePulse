@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import get_session, get_event_publisher
+from app.core.config import get_settings
 from app.core.exceptions import ApplicationError
 from app.core.reporter_auth import get_reporter
 from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalAvailability, MarshalLocationHistory, MarshalProfile, MarshalPropertyCapability, Property, PropertyMembership, ReporterIncident, SecurityEvent, User
@@ -253,7 +254,7 @@ async def update_availability(body: AvailabilityUpdate, user: User = Depends(get
         MarshalProfile.active.is_(True)).with_for_update())
     if profile is None:
         raise ApplicationError("FORBIDDEN", "No marshal profile exists for this property.", 403)
-    if (body.on_duty or body.available) and profile.verification_status != 'APPROVED':
+    if get_settings().marshal_onboarding_required and (body.on_duty or body.available) and profile.verification_status != 'APPROVED':
         raise ApplicationError('ONBOARDING_REQUIRED', 'Complete onboarding and administrator review before going on duty.', 403)
     availability = await session.get(MarshalAvailability, profile.id, with_for_update=True)
     if availability is None:

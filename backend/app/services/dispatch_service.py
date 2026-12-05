@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ApplicationError
+from app.core.config import get_settings
 from app.models import (
     Assignment,
     AuditRecord,
@@ -279,7 +280,7 @@ class DispatchService:
             .where(
                 MarshalProfile.id == marshal_profile_id,
                 MarshalProfile.active.is_(True),
-                MarshalProfile.verification_status == 'APPROVED',
+                (MarshalProfile.verification_status == 'APPROVED') if get_settings().marshal_onboarding_required else True,
                 User.active.is_(True),
                 PropertyMembership.active.is_(True),
                 PropertyMembership.role == "marshal",
@@ -464,7 +465,7 @@ class DispatchService:
             )
 
         if accept:
-            if profile.verification_status != 'APPROVED':
+            if get_settings().marshal_onboarding_required and profile.verification_status != 'APPROVED':
                 raise ApplicationError('ONBOARDING_REQUIRED', 'Complete marshal onboarding and administrator review first.', 403)
             if not profile.active:
                 raise ApplicationError(

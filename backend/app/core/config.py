@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     marshal_identity_key: str = Field(default='', validation_alias='MARSHAL_IDENTITY_KEY', repr=False)
     marshal_identity_root: str = Field(default='', validation_alias='MARSHAL_IDENTITY_ROOT')
     marshal_identity_insecure_test_mode: bool = Field(default=False, validation_alias='MARSHAL_IDENTITY_INSECURE_TEST_MODE')
+    marshal_onboarding_required: bool = Field(default=True, validation_alias='MARSHAL_ONBOARDING_REQUIRED')
     reporter_evidence_max_bytes: int = Field(default=10_000_000, ge=1_000_000, validation_alias="REPORTER_EVIDENCE_MAX_BYTES")
     reporter_evidence_max_files: int = Field(default=5, ge=1, le=50, validation_alias="REPORTER_EVIDENCE_MAX_FILES")
     reporter_evidence_max_incident_bytes: int = Field(default=50_000_000, ge=1_000_000, validation_alias="REPORTER_EVIDENCE_MAX_INCIDENT_BYTES")
@@ -193,6 +194,8 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must contain at least 32 characters when authentication is enabled")
         if self.app_env in {"staging", "production"} and not self.auth_enabled:
             raise ValueError("AUTH_ENABLED must be true in staging and production")
+        if self.app_env == "production" and not self.marshal_onboarding_required:
+            raise ValueError("MARSHAL_ONBOARDING_REQUIRED must be true in production")
         if self.app_env in {"staging", "production"} and self.dispatch_notification_provider == "recording-fake":
             raise ValueError("The recording fake notification provider is development-only")
         if self.dispatch_notification_provider == "routing" and (

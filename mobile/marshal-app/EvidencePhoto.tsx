@@ -26,7 +26,13 @@ export function EvidencePhoto({ assignmentId, item, origin, token, request }: {
     } catch { if (current === revision.current) setFailed(true); }
     finally { if (current === revision.current) setLoading(false); }
   }
-  useEffect(() => { void load(); return () => { revision.current++; }; }, [assignmentId, item.id]);
+  useEffect(() => { void load(); return () => { revision.current++; }; }, [assignmentId, item.id, item.source, origin, token]);
+  useEffect(() => {
+    const listener = player.addListener('statusChange', ({ status }) => {
+      if (status === 'error') setFailed(true);
+    });
+    return () => listener.remove();
+  }, [player]);
   return <View style={{ gap: 12 }}><Text style={{ fontWeight: '700' }}>{item.name}</Text>
     {loading && <Text>Loading evidence…</Text>}
     {url && !failed && (item.media_type.startsWith('video/')
