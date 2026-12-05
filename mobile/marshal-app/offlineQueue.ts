@@ -1,7 +1,7 @@
 import * as SecureStore from 'expo-secure-store';
 
 const QUEUE_KEY = 'securepulse.marshal.offline_queue.v1';
-const MAX_QUEUE_SIZE = 50;
+export const MAX_QUEUE_SIZE = 50;
 const MAX_ATTEMPTS = 8;
 const BASE_BACKOFF_MS = 2000;
 const MAX_BACKOFF_MS = 60000;
@@ -9,6 +9,7 @@ const MAX_BACKOFF_MS = 60000;
 export interface QueuedAction {
   id: string;
   origin: string;
+  accountId: string;
   path: string;
   method: 'POST' | 'PUT';
   body: unknown;
@@ -31,6 +32,16 @@ export class RetryableRequestError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'RetryableRequestError';
+  }
+}
+
+export class QueueFullError extends Error {
+  readonly code = 'QUEUE_FULL';
+  constructor(
+    message = 'Offline queue is full. Your new action has not been saved. Please reconnect and synchronize pending actions before trying again.',
+  ) {
+    super(message);
+    this.name = 'QueueFullError';
   }
 }
 
@@ -66,6 +77,22 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+function belongsTo(item: QueuedAction, origin: string, accountId: string): boolean {
+  return item.origin === origin && item.accountId === accountId;
+}
+
+function extractRequestId(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null;
+  const record = body as Record<string, unknown>;
+  if (typeof record.client_request_id === 'string' && record.client_request_id) {
+    return record.client_request_id;
+  }
+  if (typeof record.client_message_id === 'string' && record.client_message_id) {
+    return record.client_message_id;
+  }
+  return null;
+}
+
 async function readAll(): Promise<QueuedAction[]> {
   try {
     const raw = await SecureStore.getItemAsync(QUEUE_KEY);
@@ -82,21 +109,39 @@ async function writeAll(items: QueuedAction[]): Promise<void> {
     await SecureStore.deleteItemAsync(QUEUE_KEY);
     return;
   }
-  await SecureStore.setItemAsync(QUEUE_KEY, JSON.stringify(items.slice(-MAX_QUEUE_SIZE)));
+  await SecureStore.setItemAsync(QUEUE_KEY, JSON.stringify(items));
 }
 
-export function loadOfflineQueue(origin: string): Promise<QueuedAction[]> {
-  return serialized(async () => (await readAll()).filter((item) => item.origin === origin));
+async function writeForAccount(
+  origin: string,
+  accountId: string,
+  accountItems: QueuedAction[],
+): Promise<void> {
+  const others = (await readAll()).filter((item) => !belongsTo(item, origin, accountId));
+  await writeAll([...others, ...accountItems]);
 }
 
-export function clearOfflineQueue(): Promise<void> {
+export function loadOfflineQueue(origin: string, accountId: string): Promise<QueuedAction[]> {
   return serialized(async () => {
-    await SecureStore.deleteItemAsync(QUEUE_KEY);
+    if (!origin || !accountId) return [];
+    return (await readAll()).filter((item) => belongsTo(item, origin, accountId));
+  });
+}
+
+export function clearOfflineQueue(origin?: string, accountId?: string): Promise<void> {
+  return serialized(async () => {
+    if (!origin || !accountId) {
+      await SecureStore.deleteItemAsync(QUEUE_KEY);
+      return;
+    }
+    const others = (await readAll()).filter((item) => !belongsTo(item, origin, accountId));
+    await writeAll(others);
   });
 }
 
 export function enqueueOfflineAction(input: {
   origin: string;
+  accountId: string;
   path: string;
   method: 'POST' | 'PUT';
   body: unknown;
@@ -104,11 +149,32 @@ export function enqueueOfflineAction(input: {
   now?: number;
 }): Promise<QueuedAction[]> {
   return serialized(async () => {
+    if (!input.origin || !input.accountId) {
+      throw new Error('Cannot queue offline action without an authenticated account.');
+    }
     const now = input.now ?? Date.now();
-    const items = (await readAll()).filter((item) => item.origin === input.origin);
+    const accountItems = (await readAll()).filter((item) =>
+      belongsTo(item, input.origin, input.accountId),
+    );
+    const requestId = extractRequestId(input.body);
+    if (
+      requestId &&
+      accountItems.some(
+        (existing) =>
+          existing.path === input.path &&
+          existing.method === input.method &&
+          extractRequestId(existing.body) === requestId,
+      )
+    ) {
+      return accountItems;
+    }
+    if (accountItems.length >= MAX_QUEUE_SIZE) {
+      throw new QueueFullError();
+    }
     const entry: QueuedAction = {
       id: `q-${now}-${Math.random().toString(36).slice(2, 10)}`,
       origin: input.origin,
+      accountId: input.accountId,
       path: input.path,
       method: input.method,
       body: input.body,
@@ -118,21 +184,27 @@ export function enqueueOfflineAction(input: {
       nextRetryAt: now + BASE_BACKOFF_MS,
       lastError: null,
     };
-    const next = [...items, entry].slice(-MAX_QUEUE_SIZE);
-    await writeAll(next);
+    const next = [...accountItems, entry];
+    await writeForAccount(input.origin, input.accountId, next);
     return next;
   });
 }
 
 export function flushOfflineQueue(options: {
   origin: string;
+  accountId: string;
   send: (path: string, body: unknown, method: 'POST' | 'PUT') => Promise<unknown>;
   now?: number;
   force?: boolean;
 }): Promise<FlushResult> {
   return serialized(async () => {
+    if (!options.origin || !options.accountId) {
+      return { flushed: 0, remaining: 0, dropped: [], unauthorized: false };
+    }
     const now = options.now ?? Date.now();
-    const items = (await readAll()).filter((item) => item.origin === options.origin);
+    const items = (await readAll()).filter((item) =>
+      belongsTo(item, options.origin, options.accountId),
+    );
     if (items.length === 0) {
       return { flushed: 0, remaining: 0, dropped: [], unauthorized: false };
     }
@@ -183,7 +255,7 @@ export function flushOfflineQueue(options: {
       }
     }
 
-    await writeAll(remaining);
+    await writeForAccount(options.origin, options.accountId, remaining);
     return { flushed, remaining: remaining.length, dropped, unauthorized };
   });
 }
