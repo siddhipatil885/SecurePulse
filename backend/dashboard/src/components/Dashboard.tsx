@@ -12,6 +12,7 @@ import OperatorWorkspace from './OperatorWorkspace';
 import CameraOnboardingWizard from './CameraOnboardingWizard';
 import MqttInboxPanel from './MqttInboxPanel';
 import IncidentReplay from './IncidentReplay';
+import PerimeterPolicyEditor from './PerimeterPolicyEditor';
 import { dashboardBase, fetchDashboardData, mapTrack } from '../api';
 import type { DashboardData, PropertyAccess } from '../api';
 import type { Camera, PersonTrack, SecurityAlert, SecurityEvent, SystemStatus } from '../types';
@@ -30,7 +31,7 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
   const [streamConnected, setStreamConnected] = useState(false);
   const [overview, setOverview] = useState<DashboardData['overview']>({ total_incidents: 0, active_incidents: 0, critical_incidents: 0 });
   const [revision, setRevision] = useState(0);
-  const [view, setView] = useState<'monitoring' | 'incidents' | 'mqtt' | 'replay'>('monitoring');
+  const [view, setView] = useState<'monitoring' | 'incidents' | 'mqtt' | 'replay' | 'perimeter'>('monitoring');
   const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   
@@ -157,6 +158,9 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
           {property.role !== 'reporter' && (
             <button aria-pressed={view === 'replay'} onClick={() => setView('replay')}>Incident Replay</button>
           )}
+          {property.role !== 'reporter' && cameras.length > 0 && (
+            <button aria-pressed={view === 'perimeter'} onClick={() => setView('perimeter')}>Perimeter policy</button>
+          )}
           {property.role !== 'reporter' && (
             <button type="button" onClick={() => { setView('monitoring'); setShowOnboarding((open) => !open); }}>
               {showOnboarding ? t('Hide camera wizard', language) : `+ ${t('Add camera', language)}`}
@@ -183,6 +187,9 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         )}
         {view === 'replay' && property.role !== 'reporter' && (
           <IncidentReplay key={`replay:${property.id}`} propertyId={property.id} cameras={cameras} />
+        )}
+        {view === 'perimeter' && property.role !== 'reporter' && primaryCamera && (
+          <PerimeterPolicyEditor key={`${property.id}:${primaryCamera.id}`} propertyId={property.id} camera={primaryCamera} />
         )}
         {view === 'monitoring' && <>
         {loading && <div className="empty-state">{t('Loading dashboard data...', language)}</div>}

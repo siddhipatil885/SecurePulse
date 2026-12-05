@@ -23,6 +23,7 @@ class Zone(Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     kind: Mapped[str] = mapped_column(String(64), default="restricted", nullable=False)
     coordinates: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    policy: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

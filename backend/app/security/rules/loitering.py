@@ -74,6 +74,8 @@ class LoiteringRule(SecurityRule):
         result: SecurityRuleResult | None = None
 
         for zone in context.zones:
+            if detection.confidence < zone.minimum_confidence:
+                continue
             key: _LoiterKey = (detection.camera_id, detection.object_id, zone.id)
             is_inside = is_point_inside_polygon(ground, zone.polygon)
             state = self._state.get(key)

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.alert import Alert
 from app.models.camera import Camera
 from app.models.camera_operations import CameraHealthObservation
+from app.models.camera_operations import Zone
 from app.models.operations import SourceEventReceipt
 from app.models.security_event import SecurityEvent
 from app.models.track import Track
@@ -71,6 +72,16 @@ class CameraRepository:
             statement = statement.where(Camera.property_id.in_(property_ids))
         row = (await self.session.execute(self._with_latest_health(statement))).one_or_none()
         return self._attach_health(row) if row else None
+
+    async def get_active_perimeter_zones(self, camera_id: int) -> list[Zone]:
+        """Return configured perimeter policies for one camera."""
+        return list((await self.session.scalars(
+            select(Zone).where(
+                Zone.camera_id == camera_id,
+                Zone.kind == "securepulse_perimeter",
+                Zone.active.is_(True),
+            ).order_by(Zone.id)
+        )).all())
 
     async def list(
         self,
