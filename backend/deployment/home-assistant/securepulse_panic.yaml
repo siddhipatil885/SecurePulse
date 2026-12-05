@@ -1,0 +1,48 @@
+# Home Assistant package. Pair the remote before wiring its press automation.
+rest_command:
+  securepulse_panic_press:
+    url: !secret securepulse_panic_url
+    method: POST
+    timeout: 5
+    headers:
+      X-Panic-Token: !secret securepulse_panic_token
+      X-Idempotency-Key: "{{ press_id }}"
+
+script:
+  securepulse_panic_press:
+    alias: Forward physical SOS press to SecurePulse
+    mode: parallel
+    max: 5
+    sequence:
+      - variables:
+          press_id: "ha-{{ press_event_id | default(now().isoformat(), true) }}"
+          result: {}
+      - repeat:
+          sequence:
+            - variables:
+                result: {}
+            - action: rest_command.securepulse_panic_press
+              data:
+                press_id: "{{ press_id }}"
+              response_variable: result
+              continue_on_error: true
+            - if:
+                - condition: template
+                  value_template: "{{ result.get('status', 0) in [0, 408, 429] or result.get('status', 0) >= 500 }}"
+              then:
+                - delay:
+                    seconds: 2
+          until:
+            - condition: template
+              value_template: >
+                {{ repeat.index >= 3 or
+                   (200 <= result.get('status', 0) < 500 and result.get('status', 0) not in [408, 429]) }}
+      - if:
+          - condition: template
+            value_template: "{{ result.get('status') != 201 }}"
+        then:
+          - action: persistent_notification.create
+            data:
+              title: SecurePulse panic button delivery failed
+              message: The button gateway did not receive an SOS receipt. Check its connection and use the SecurePulse app if help is needed.
+              notification_id: securepulse_panic_delivery_failure

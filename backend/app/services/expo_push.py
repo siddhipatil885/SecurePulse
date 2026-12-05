@@ -64,7 +64,7 @@ class ExpoPushWorker:
                 PropertyMembership.property_id == row.property_id, PropertyMembership.role.in_(roles),
                 PropertyMembership.active.is_(True)))).all())
         report_id = payload.get('reporter_incident_id')
-        if report_id:
+        if report_id and not destination.startswith('marshal:'):
             report = await session.get(ReporterIncident, report_id)
             if report and report.property_id == row.property_id:
                 candidates.add(report.reporter_user_id)
@@ -96,6 +96,20 @@ class ExpoPushWorker:
             row = await session.scalar(select(NotificationOutbox).where(NotificationOutbox.id == row_id).with_for_update())
             if not row or row.status != 'PROCESSING':
                 return
+            is_assignment_offer = row.kind == 'ASSIGNMENT_OFFERED' and (row.destination or '').startswith('marshal:')
+            offer_expiration = None
+            if is_assignment_offer:
+                assignment_id = (row.payload or {}).get('assignment_id')
+                assignment = await session.get(Assignment, assignment_id) if assignment_id else None
+                if (assignment and assignment.property_id == row.property_id and assignment.status == 'OFFERED'
+                        and row.destination == f'marshal:{assignment.marshal_profile_id}'):
+                    expires_at = assignment.expires_at
+                    if expires_at.tzinfo is None:
+                        expires_at = expires_at.replace(tzinfo=timezone.utc)
+                    offer_expiration = int(expires_at.timestamp())
+                if not offer_expiration or offer_expiration <= int(now.timestamp()):
+                    row.status = 'SKIPPED'
+                    return
             devices, category = await self.recipients(session, row)
             destination = row.destination or ''
             if row.kind == 'INCIDENT_OPENED' and row.security_event_id:
@@ -152,7 +166,6 @@ class ExpoPushWorker:
                     report_id = payload.get('reporter_incident_id')
                     event_id = row.security_event_id or payload.get('incident_id')
                     kind = 'reporter_incident' if report_id else 'camera_event' if event_id else 'home'
-                    is_assignment_offer = row.kind == 'ASSIGNMENT_OFFERED' and (row.destination or '').startswith('marshal:')
                     assignment_id = payload.get('assignment_id') if is_assignment_offer else None
                     notification_type = self.notification_type(row.kind, payload)
                     urgent = notification_type in {'emergency_sos', 'escalation', 'marshal_assignment'}
@@ -174,6 +187,8 @@ class ExpoPushWorker:
                             'sound': 'assignment-alarm.wav' if is_assignment_offer else 'default',
                             'channelId': 'dispatch-alerts' if is_assignment_offer else 'emergency-alerts' if urgent else 'security-updates',
                             'priority': 'high' if urgent else 'default',
+                            **({'expiration': offer_expiration, 'interruptionLevel': 'time-sensitive'}
+                               if offer_expiration else {}),
                             'data': {'kind': kind, 'id': report_id or event_id, 'assignment_id': assignment_id,
                                      'property_id': row.property_id, 'user_id': device.user_id,
                                      'category': category, 'notification_type': notification_type,

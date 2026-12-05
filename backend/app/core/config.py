@@ -164,6 +164,9 @@ class Settings(BaseSettings):
     frigate_config_path: str = Field(
         default="", validation_alias="FRIGATE_CONFIG_PATH"
     )
+    frigate_stream_secrets_dir: str = Field(
+        default="", validation_alias="FRIGATE_STREAM_SECRETS_DIR"
+    )
     frigate_auto_reload: bool = Field(
         default=False, validation_alias="FRIGATE_AUTO_RELOAD"
     )

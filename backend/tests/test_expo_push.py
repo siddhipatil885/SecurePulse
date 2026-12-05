@@ -8,7 +8,41 @@ from sqlalchemy import select
 from app.models import NotificationAttempt, NotificationOutbox, PropertyMembership
 from app.models.operations import NotificationPreference, UserDeviceToken
 from app.services.expo_push import ExpoPushWorker
+from app.services.dispatch_service import DispatchService
 from tests.test_dispatch import factory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [False, True])
+async def test_urgent_offer_only_alerts_assigned_marshal_before_expiry(factory, expired):
+    async with factory() as session:
+        offer = await DispatchService(session).create_offer(
+            reporter_incident_id=1, property_id=1, marshal_profile_id=2,
+            expires_in_seconds=60, idempotency_key="push-offer-urgent", actor_subject="dispatcher:1",
+        )
+        if expired:
+            offer.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        expiration = int(offer.expires_at.timestamp())
+        for user_id in (1, 2):
+            session.add(UserDeviceToken(user_id=user_id, device_id=f'device-{user_id}', provider='expo',
+                                        push_token=f'ExpoPushToken[device-{user_id}]'))
+            session.add(NotificationPreference(user_id=user_id, category='DISPATCH_UPDATES', enabled=True))
+        await session.commit()
+
+    sent = []
+
+    def handler(request):
+        sent.extend(json.loads(request.content))
+        return httpx.Response(200, json={'data': [{'status': 'ok', 'id': 'ticket-urgent'}]})
+
+    await ExpoPushWorker(factory, transport=httpx.MockTransport(handler)).run_once()
+    if expired:
+        assert sent == []
+    else:
+        assert len(sent) == 1
+        assert sent[0]['to'] == 'ExpoPushToken[device-2]'
+        assert sent[0]['expiration'] == expiration
+        assert sent[0]['interruptionLevel'] == 'time-sensitive'
 
 
 async def seed(factory, enabled=True):
@@ -100,12 +134,16 @@ def test_supported_notification_types_and_safe_copy():
 
 @pytest.mark.asyncio
 async def test_marshal_offer_uses_assignment_alarm(factory):
-    row_id = await seed(factory)
+    await seed(factory)
     async with factory() as session:
-        row = await session.get(NotificationOutbox, row_id)
-        row.kind = 'ASSIGNMENT_OFFERED'
-        row.destination = 'marshal:1'
-        row.payload = {'assignment_id': 42, 'reporter_incident_id': 1}
+        offer = await DispatchService(session).create_offer(
+            reporter_incident_id=1, property_id=1, marshal_profile_id=1,
+            expires_in_seconds=60, idempotency_key="push-offer-alarm", actor_subject="dispatcher:1",
+        )
+        offer_id = offer.id
+        row = await session.scalar(select(NotificationOutbox).where(
+            NotificationOutbox.dedupe_key == 'test-notification'))
+        await session.delete(row)
         session.add(NotificationPreference(user_id=1, category='DISPATCH_UPDATES', enabled=True))
         await session.commit()
 
@@ -118,7 +156,7 @@ async def test_marshal_offer_uses_assignment_alarm(factory):
     worker = ExpoPushWorker(factory, transport=httpx.MockTransport(handler))
     await worker.run_once()
     assert len(messages) == 1
-    assert messages[0]['data']['assignment_id'] == 42
+    assert messages[0]['data']['assignment_id'] == offer_id
     assert messages[0]['channelId'] == 'dispatch-alerts'
     assert messages[0]['sound'] == 'assignment-alarm.wav'
 

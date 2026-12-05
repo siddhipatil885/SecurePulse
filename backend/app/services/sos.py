@@ -37,7 +37,7 @@ async def trigger_sos(session, property_id, user, key, actor=None, *, descriptio
                   existing.device_location_accuracy, utc(existing.device_location_recorded_at))
         if actual != expected or existing.location_source != dispatch_location_source:
             raise ApplicationError("IDEMPOTENCY_CONFLICT", "This SOS request key was already used with different details.", 409)
-        return existing
+        return existing, False
     if dispatch_location_source == "property" and (shop.latitude is None or shop.longitude is None):
         raise ApplicationError("SHOP_LOCATION_REQUIRED", "Save the shop coordinates before using SOS.", 409)
     if dispatch_location_source == "reporter" and (device_latitude is None or device_longitude is None):
@@ -48,7 +48,7 @@ async def trigger_sos(session, property_id, user, key, actor=None, *, descriptio
         ReporterIncident.incident_type == "SOS", ReporterIncident.status.in_(("RECEIVED", "OPEN", "ACKNOWLEDGED")))
         .order_by(ReporterIncident.id.desc()).limit(1))
     if existing:
-        return existing
+        return existing, False
     if device_location_recorded_at is not None:
         recorded = (device_location_recorded_at.replace(tzinfo=timezone.utc)
                     if device_location_recorded_at.tzinfo is None else device_location_recorded_at).astimezone(timezone.utc)
@@ -81,7 +81,7 @@ async def trigger_sos(session, property_id, user, key, actor=None, *, descriptio
             .order_by(ReporterIncident.id.desc()).limit(1))
         if existing is None:
             raise
-        return existing
+        return existing, False
     session.add(ReporterIncidentTimeline(incident_id=incident.id, status="RECEIVED",
         actor_subject=actor, message="Urgent SOS received. Automatic dispatch requested."))
     session.add(AuditRecord(property_id=property_id, actor_subject=actor, action="SOS_TRIGGERED",
@@ -109,4 +109,4 @@ async def trigger_sos(session, property_id, user, key, actor=None, *, descriptio
         session.add(ReporterIncidentTimeline(incident_id=incident.id, status=incident.status,
             actor_subject=actor, message="Automatic dispatch could not complete; dispatchers were notified."))
     await session.flush()
-    return incident
+    return incident, True

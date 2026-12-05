@@ -163,7 +163,7 @@ async def test_concurrent_sos_taps_with_distinct_keys_create_one_incident(databa
     async def tap(index):
         async with database() as session:
             user = await session.get(User, user_id)
-            incident = await trigger_sos(session, property_id, user, f"concurrent-sos-{marker}-{index}")
+            incident, _ = await trigger_sos(session, property_id, user, f"concurrent-sos-{marker}-{index}")
             await session.commit()
             return incident.id
 

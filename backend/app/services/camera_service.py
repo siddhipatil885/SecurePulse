@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import get_settings
@@ -40,6 +42,11 @@ from app.services.frigate_config_manager import (
     rollback_camera_in_frigate,
     validate_frigate_camera_name,
 )
+
+
+# One Compose backend owns the config. Hold this through DB commit so a
+# rollback cannot replace a concurrently registered camera's configuration.
+_camera_registration_lock = asyncio.Lock()
 
 
 class CameraService:
@@ -109,7 +116,8 @@ class CameraService:
         )
 
     async def validate_stream(self, body: CameraValidateRequest) -> CameraValidationResponse:
-        return validate_camera_stream(
+        return await asyncio.to_thread(
+            validate_camera_stream,
             rtsp_url=body.rtsp_url,
             username=body.username,
             password=body.password,
@@ -118,6 +126,10 @@ class CameraService:
         )
 
     async def register_camera(self, body: CameraRegisterRequest) -> Camera:
+        async with _camera_registration_lock:
+            return await self._register_camera(body)
+
+    async def _register_camera(self, body: CameraRegisterRequest) -> Camera:
         settings = get_settings()
         sanitized_url, host, port, _scheme = sanitize_rtsp_url(body.rtsp_url)
         embedded_user, embedded_pass = extract_embedded_credentials(body.rtsp_url)
@@ -181,7 +193,7 @@ class CameraService:
                 "Camera could not be registered because a matching identifier already exists.",
                 409,
             ) from None
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await self.repository.rollback()
             if body.apply_frigate_config:
                 await rollback_camera_in_frigate(frigate_name, settings, backup_path)
@@ -224,7 +236,7 @@ class CameraService:
         except Exception:
             await self.repository.rollback()
             if frigate_updated and backup_path is not None:
-                await rollback_camera_in_frigate(frigate_name, settings, backup_path)
+                await rollback_camera_in_frigate(frigate_name, settings, backup_path, restoring_removed_camera=True)
             raise
         reset_camera_runtime_state(frigate_name)
         return CameraDeleteResponse(

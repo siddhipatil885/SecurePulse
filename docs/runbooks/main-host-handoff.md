@@ -43,8 +43,17 @@ Use the PC's existing ignored `backend/deployment/.env`. Merge new template
 options rather than replacing secrets. `RTSP_REQUIRED_PATHS=live,webcam` checks
 both publisher paths. If Front Door is a direct IP camera, remove `live` from
 that list and validate that camera via Frigate/edge health. WebRTC still uses
-literal `127.0.0.1:18556` in `backend/frigate/config/frigate.yml`; changing an
-environment variable cannot change that candidate.
+literal `127.0.0.1:18556` in the active Frigate config. Change the active
+`go2rtc.webrtc.candidates` for LAN access. The seed for new installs is
+`backend/frigate/config/frigate.yml`.
+
+For the camera onboarding update, set `CAMERA_CREDENTIAL_KEY` to a dedicated
+Fernet key in the ignored deployment environment before onboarding cameras with
+credentials. Leave `FRIGATE_AUTO_RELOAD=true` for immediate activation. The
+one-time initializer uses the existing Frigate config volume. If it already
+contains `config.yaml`, that file is kept. Otherwise the initializer copies the
+host seed that the previous Compose file mounted as `config.yml`. Later edits
+to the seed do not update the active volume.
 
 Before replacing the backend, take a verified database backup using the existing
 [database runbook](backend-database.md). Build the backend, then check the current
@@ -54,13 +63,18 @@ revision before applying pending migrations from that built image:
 docker @composeArgs build backend
 docker @composeArgs run --rm --no-deps backend alembic current
 docker @composeArgs run --rm --no-deps backend alembic upgrade head
+docker @composeArgs run --rm --no-deps frigate-config-init
+docker @composeArgs up -d --no-deps frigate
 docker @composeArgs up -d --no-deps backend video-readiness
 ```
 
 Check each exit code before continuing. Run migrations only against the verified
-project after backup. These commands do not redeploy PostgreSQL, the broker, or
-Frigate. If their checked-in configuration also needs applying, update each
-identified service during its maintenance step rather than replacing all stacks.
+project after backup. Recreating Frigate briefly interrupts camera feeds.
+After startup, register an authorized camera with the wizard and verify a
+decoded preview, fresh live frames, and detections. Back up the Frigate config
+and stream-secret volumes together with restricted access. Frigate consumes
+stream secrets as private files, so keep its admin and go2rtc HTTP ports
+host-local.
 Do not use `down -v`, volume removal, or a project rename for deployment.
 
 The readiness sidecar is necessary because MediaMTX's minimal image lacks probe

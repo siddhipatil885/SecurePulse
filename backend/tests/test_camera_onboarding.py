@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import stat
+
 from cryptography.fernet import Fernet
 from unittest.mock import patch
 import pytest
 import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, MockTransport, Response
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import yaml
 
@@ -27,7 +30,7 @@ from app.services.camera_credentials import (
 )
 from app.services.camera_discovery import discover_onvif_cameras, validate_discovery_cidr
 from app.services.camera_validation import validate_camera_stream
-from app.services.frigate_config_manager import register_camera_in_frigate
+from app.services.frigate_config_manager import _reload_and_verify_frigate, register_camera_in_frigate
 
 PASSWORD = "Onboarding-test-pass123"
 SECRET = "camera-onboarding-test-secret-at-least-32-chars"
@@ -60,6 +63,7 @@ async def onboarding_site(monkeypatch, tmp_path):
         camera_credential_key=Fernet.generate_key().decode(),
         camera_discovery_allowed_cidrs="192.168.1.0/24",
         frigate_config_path=str(frigate_yml),
+        frigate_stream_secrets_dir=str(tmp_path),
         frigate_auto_reload=False,
         webrtc_ice_servers="stun:stun.example.test:3478,turns:turn.example.test:5349",
         webrtc_turn_username="turn-user",
@@ -211,16 +215,24 @@ async def test_frigate_config_manager_rolls_back_on_reload_failure(monkeypatch, 
         sort_keys=False,
     )
     frigate_yml.write_text(original, encoding="utf-8")
-    settings = Settings(frigate_config_path=str(frigate_yml), frigate_auto_reload=True)
+    settings = Settings(
+        frigate_config_path=str(frigate_yml),
+        frigate_stream_secrets_dir=str(tmp_path),
+        frigate_auto_reload=True,
+    )
 
-    async def fail_reload(_name, _settings):
-        raise RuntimeError("Frigate offline")
+    reloads = []
+
+    async def fail_reload(_name, _settings, *, present=True):
+        reloads.append(present)
+        if present:
+            raise RuntimeError("Frigate offline")
 
     monkeypatch.setattr("app.services.frigate_config_manager._reload_and_verify_frigate", fail_reload)
     with pytest.raises(ApplicationError) as err:
         await register_camera_in_frigate(
             frigate_camera_name="prop1_entrance",
-            rtsp_source_url="rtsp://192.168.1.80:554/stream1",
+            rtsp_source_url="rtsp://viewer:rollback-secret@192.168.1.80:554/stream1",
             detect_width=1280,
             detect_height=720,
             detect_fps=5,
@@ -229,6 +241,34 @@ async def test_frigate_config_manager_rolls_back_on_reload_failure(monkeypatch, 
         )
     assert err.value.code == "FRIGATE_RELOAD_FAILED"
     assert frigate_yml.read_text(encoding="utf-8") == original
+    assert reloads == [True, False]
+    assert not list(tmp_path.glob("FRIGATE_STREAM_*"))
+
+
+@pytest.mark.asyncio
+async def test_frigate_restart_waits_for_the_new_config(monkeypatch):
+    statuses = iter([
+        (200, {"cameras": {"front_door": {}}}),
+        (502, {}),
+        (200, {"cameras": {"front_door": {}, "prop1_new": {}}}),
+    ])
+    requests = []
+
+    def handle(request):
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            return Response(200)
+        status, payload = next(statuses)
+        return Response(status, json=payload)
+
+    async def no_wait(_seconds):
+        pass
+
+    monkeypatch.setattr("app.services.frigate_config_manager.httpx.AsyncClient",
+                       lambda **kwargs: AsyncClient(transport=MockTransport(handle), **kwargs))
+    monkeypatch.setattr("app.services.frigate_config_manager.asyncio.sleep", no_wait)
+    await _reload_and_verify_frigate("prop1_new", Settings())
+    assert requests == [("POST", "/api/restart"), *[("GET", "/api/config")] * 3]
 
 
 @pytest.mark.asyncio
@@ -283,6 +323,16 @@ async def test_camera_onboarding_apis_enforce_auth_and_update_frigate_without_le
     parsed_yml = yaml.safe_load(frigate_yml.read_text(encoding="utf-8"))
     assert "front_door" in parsed_yml["cameras"]
     assert "prop1_main_counter" in parsed_yml["cameras"]
+    secret_path = frigate_yml.parent / "FRIGATE_STREAM_PROP1_MAIN_COUNTER"
+    assert parsed_yml["go2rtc"]["streams"]["prop1_main_counter"] == "{FRIGATE_STREAM_PROP1_MAIN_COUNTER}"
+    assert secret_path.read_text(encoding="utf-8") == "rtsp://shopuser:super-secret-pass@192.168.1.90:554/stream1"
+    backups = list(frigate_yml.parent.glob("frigate.yml.bak.*"))
+    assert len(backups) == 1
+    for config_file in [frigate_yml, *backups]:
+        assert "super-secret-pass" not in config_file.read_text(encoding="utf-8")
+    if os.name == "posix":
+        for private_file in [frigate_yml, secret_path, *backups]:
+            assert stat.S_IMODE(private_file.stat().st_mode) == 0o600
 
     ice_res = await client.get(f"{ROOT}/properties/1/cameras/webrtc-config")
     assert ice_res.status_code == 200

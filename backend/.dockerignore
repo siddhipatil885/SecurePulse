@@ -18,6 +18,7 @@ dashboard/playwright-report/
 
 # Media and live databases belong in persistent storage, not image layers.
 operational-evidence/
+frigate/config/
 frigate/media/
 frigate/storage/
 **/*.db

@@ -99,6 +99,15 @@ services:
       - tcp
       - rtsp://mediamtx:8554/live
 
+  frigate-config-init:
+    image: python:3.12-alpine
+    network_mode: none
+    command: ["python", "/opt/init_frigate_config.py"]
+    volumes:
+      - frigate_config:/config
+      - ../frigate/config/frigate.yml:/seed/frigate.yml:ro
+      - ../scripts/init_frigate_config.py:/opt/init_frigate_config.py:ro
+
   frigate:
     image: ghcr.io/blakeblackshear/frigate:0.13.2
     restart: unless-stopped
@@ -110,18 +119,21 @@ services:
       - "${FRIGATE_WEBRTC_BIND_ADDRESS:-127.0.0.1}:${FRIGATE_WEBRTC_PORT:-18556}:8555/udp"
     volumes:
       - frigate_config:/config
-      - ../frigate/config/frigate.yml:/config/config.yml:ro
+      - frigate_stream_secrets:/run/secrets:ro
       - ../frigate/media:/media/frigate
       - type: tmpfs
         target: /tmp/cache
         tmpfs:
           size: 100000000
     environment:
+      CONFIG_FILE: /config/config.yaml
       FRIGATE_RTSP_URL: ${FRIGATE_RTSP_URL:-rtsp://mediamtx:8554/live}
       FRIGATE_MQTT_USER: frigate
       FRIGATE_MQTT_PASSWORD: ${MQTT_FRIGATE_PASSWORD:?Set MQTT_FRIGATE_PASSWORD in deployment/.env}
       TZ: ${TZ:-UTC}
     depends_on:
+      frigate-config-init:
+        condition: service_completed_successfully
       mqtt:
         condition: service_healthy
 
@@ -143,6 +155,11 @@ services:
       AWS_REGION: ${AWS_REGION:-}
       FRIGATE_URL: http://frigate:5000
       GO2RTC_URL: http://frigate:1984
+      FRIGATE_CONFIG_PATH: /config/config.yaml
+      FRIGATE_STREAM_SECRETS_DIR: /run/frigate-stream-secrets
+      FRIGATE_AUTO_RELOAD: ${FRIGATE_AUTO_RELOAD:-true}
+      CAMERA_CREDENTIAL_KEY: ${CAMERA_CREDENTIAL_KEY:-}
+      CAMERA_DISCOVERY_ALLOWED_CIDRS: ${CAMERA_DISCOVERY_ALLOWED_CIDRS:-192.168.0.0/16,10.0.0.0/8,172.16.0.0/12}
       MQTT_HOST: mqtt
       MQTT_PORT: 1883
       MQTT_USERNAME: securepulse
@@ -197,6 +214,8 @@ services:
       WEBRTC_TURN_USERNAME: ${WEBRTC_TURN_USERNAME:-}
       WEBRTC_TURN_CREDENTIAL: ${WEBRTC_TURN_CREDENTIAL:-}
     volumes:
+      - frigate_config:/config
+      - frigate_stream_secrets:/run/frigate-stream-secrets
       # Camera media stays read-only; reporter attachments use separate storage.
       - ../frigate/media:/media/evidence/camera:ro
       - reporter_evidence:/media/evidence/reporter-incidents
@@ -204,6 +223,8 @@ services:
     ports:
       - "${BACKEND_BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-18000}:8000"
     depends_on:
+      frigate-config-init:
+        condition: service_completed_successfully
       postgres:
         condition: service_healthy
       mqtt:
@@ -252,6 +273,7 @@ volumes:
   reporter_evidence:
   postgres_data:
   frigate_config:
+  frigate_stream_secrets:
   mosquitto_data:
   mosquitto_log:
   caddy_data:

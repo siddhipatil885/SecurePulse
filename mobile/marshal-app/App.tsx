@@ -1,6 +1,6 @@
 import { theme } from './theme';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { LocalizedText as Text, LocalizedTextInput as TextInput } from './localization';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -403,7 +403,12 @@ function Marshal() {
       <View style={s.darkCard}><View style={s.row}><View style={{ flex: 1 }}><Text style={s.darkEyebrow}>YOUR SHIFT</Text><Text style={s.whiteTitle}>{workspace?.on_duty ? 'You’re on duty' : 'Take a moment. Get ready.'}</Text></View><Switch accessibilityLabel="On duty" value={workspace?.on_duty ?? false} disabled={busy || !workspace} onValueChange={value => void run(() => duty(value))} trackColor={{ false: theme.muted, true: '#66D2BE' }} thumbColor="#FFFFFF" /></View><Text style={s.white}>{workspace?.on_duty ? 'Assignment alerts are enabled here. Active responses share your location in the background when you allow it.' : 'Go on duty when you’re ready to respond.'}</Text></View>
       <View style={s.stats}><View style={s.stat}><Text style={s.number}>{pending.length}</Text><Text style={s.muted}>Incoming</Text></View><View style={s.stat}><Text style={s.number}>{active.length}</Text><Text style={s.muted}>In progress</Text></View></View>
       {activeJob && trackingMessage && <View style={s.card}><Text style={s.label}>LOCATION SHARING</Text><Text style={s.muted}>{trackingMessage}</Text></View>}
-      {pushMessage && <View accessibilityRole="text" style={s.card}><Text style={s.label}>ASSIGNMENT ALERTS</Text><Text style={s.muted}>{pushMessage}</Text></View>}
+      {pushMessage && <View style={s.card}><Text style={s.label}>ASSIGNMENT ALERTS</Text><Text style={s.muted}>{pushMessage}</Text>
+        {Platform.OS === 'android' && <Button secondary label="Open Do Not Disturb access" onPress={() => {
+          void Linking.sendIntent('android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS')
+            .catch(() => Alert.alert('Do Not Disturb', 'Open your phone settings and allow SecurePulse Marshal under Do Not Disturb access.'));
+        }} />}
+      </View>}
       <Text style={s.title}>Your assignments</Text>
       {jobs.length === 0 ? <View style={s.card}><Text style={s.emptyIcon}>◎</Text><Text style={s.title}>{workspace?.on_duty ? 'You’re ready for the next call.' : 'Your next response starts here.'}</Text><Text style={s.muted}>{workspace?.on_duty ? 'No active assignments. New jobs appear here automatically while this screen is open.' : 'Switch on duty above when your shift begins.'}</Text></View> : [...pending, ...active].map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />)}
     </> : tab === 'history' ? <>

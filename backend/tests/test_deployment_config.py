@@ -9,6 +9,7 @@ from cryptography.fernet import Fernet
 import pytest
 
 from app.core.config import Settings
+from scripts.init_frigate_config import seed_config
 
 
 @pytest.fixture
@@ -64,6 +65,51 @@ def test_default_delivery_stays_disabled_and_identity_files_have_private_persist
     for name, service in config['services'].items():
         if name != 'backend':
             assert not any(v.get('source') == 'marshal_identities' for v in service.get('volumes', []))
+
+
+@pytest.mark.parametrize('has_legacy_config', [False, True])
+def test_frigate_config_seed_preserves_existing_cameras(tmp_path, has_legacy_config):
+    template = tmp_path / 'template.yml'
+    template.write_text('template', encoding='utf-8')
+    if has_legacy_config:
+        (tmp_path / 'config.yml').write_text('legacy cameras', encoding='utf-8')
+    seed_config(tmp_path, template)
+    active = tmp_path / 'config.yaml'
+    assert active.read_text(encoding='utf-8') == 'template'
+    if has_legacy_config:
+        assert (tmp_path / 'config.yml').read_text(encoding='utf-8') == 'legacy cameras'
+    active.write_text('onboarded cameras', encoding='utf-8')
+    seed_config(tmp_path, template)
+    assert active.read_text(encoding='utf-8') == 'onboarded cameras'
+
+
+def test_camera_config_and_secrets_are_mounted_by_both_services(compose_command):
+    overrides = {
+        'CAMERA_CREDENTIAL_KEY': Fernet.generate_key().decode(),
+        'CAMERA_DISCOVERY_ALLOWED_CIDRS': '192.168.1.0/24',
+        'WEBRTC_ICE_SERVERS': 'turns:turn.example.test',
+        'WEBRTC_TURN_USERNAME': 'test-user',
+        'WEBRTC_TURN_CREDENTIAL': 'test-password',
+    }
+    services = render(compose_command, overrides)['services']
+    backend = services['backend']
+    frigate = services['frigate']
+    seed = services['frigate-config-init']
+    for service in (backend, frigate, seed):
+        config_mount = next(v for v in service['volumes'] if v['target'] == '/config')
+        assert config_mount['source'] == 'frigate_config'
+    for service in (backend, frigate):
+        assert service['depends_on']['frigate-config-init']['condition'] == 'service_completed_successfully'
+    assert 'config.yaml' in frigate['environment']['CONFIG_FILE']
+    assert backend['environment']['FRIGATE_CONFIG_PATH'] == frigate['environment']['CONFIG_FILE']
+    assert backend['environment']['FRIGATE_AUTO_RELOAD'] == 'true'
+    read_mount = next(v for v in frigate['volumes'] if v['target'] == '/run/secrets')
+    write_mount = next(v for v in backend['volumes']
+                       if v['target'] == backend['environment']['FRIGATE_STREAM_SECRETS_DIR'])
+    assert read_mount['source'] == write_mount['source'] == 'frigate_stream_secrets'
+    assert read_mount['read_only'] and not write_mount.get('read_only', False)
+    for key, value in overrides.items():
+        assert backend['environment'][key] == value
 
 
 @pytest.mark.parametrize('mode', ['expo', 'routing'])

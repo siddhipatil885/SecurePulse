@@ -4,7 +4,7 @@ import hashlib
 import httpx
 import pytest
 from sqlalchemy import select, func
-from app.models import Property, ReporterIncident, Assignment, NotificationOutbox, PanicButton, User, PropertyMembership, MarshalProfile, AuditRecord
+from app.models import Camera, Property, ReporterIncident, Assignment, NotificationOutbox, PanicButton, User, PropertyMembership, MarshalProfile, AuditRecord
 from app.models.operations import NotificationAttempt, NotificationPreference, UserDeviceToken
 from app.services.sos import trigger_sos
 from app.services.case_service import CaseService
@@ -25,6 +25,39 @@ async def test_sos_requires_saved_coordinates_and_owner(site):
 async def save_shop(client):
     result = await client.patch(ROOT + "/properties/1", json={"name": "Shop", "address": "11 North Street", "latitude": 18.52, "longitude": 73.85})
     assert result.status_code == 200, result.text
+
+
+@pytest.mark.asyncio
+async def test_sos_captures_one_enabled_same_property_camera_after_commit(site, monkeypatch):
+    client, factory, settings = site
+    monkeypatch.setattr("app.api.reporter.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.sos_snapshot.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.sos_snapshot.get_session_factory", lambda: factory)
+    cameras = []
+
+    async def snapshot(_client, camera, _limit):
+        cameras.append(camera)
+        async with factory() as session:
+            assert await session.scalar(select(ReporterIncident.id).where(ReporterIncident.incident_type == "SOS"))
+        return b"\xff\xd8\xfftest\xff\xd9"
+
+    monkeypatch.setattr("app.services.sos_snapshot._fetch_snapshot", snapshot)
+    await login(client)
+    await save_shop(client)
+    async with factory() as session:
+        await session.execute(Camera.__table__.update().values(enabled=False))
+        session.add_all([
+            Camera(property_id=2, name="Other shop", frigate_camera_name="other_shop", enabled=True),
+            Camera(property_id=1, name="SOS entrance", frigate_camera_name="sos_entrance", enabled=True),
+        ])
+        await session.commit()
+    path = ROOT + "/properties/1/sos"
+    headers = {"X-Idempotency-Key": "sos-camera-test-111"}
+    first = await client.post(path, headers=headers)
+    second = await client.post(path, headers=headers)
+    assert first.status_code == second.status_code == 201
+    assert cameras == ["sos_entrance"]
+    assert len(second.json()["evidence"]) == 1
 
 @pytest.mark.asyncio
 async def test_sos_retries_critical_queue_and_evidence(site, monkeypatch):
@@ -118,14 +151,16 @@ async def test_sos_offers_nearest_eligible_marshal_and_preserves_snapshot(factor
         user = User(id=3, subject="test-owner", display_name="Owner")
         session.add(user); await session.flush()
         session.add(PropertyMembership(user_id=3, property_id=1, role="owner")); await session.flush()
-        incident = await trigger_sos(session, 1, user, "sos-immediate-offer-111")
+        incident, created = await trigger_sos(session, 1, user, "sos-immediate-offer-111")
+        assert created
         await session.commit()
         assignment = await session.scalar(select(Assignment).where(Assignment.reporter_incident_id == incident.id))
         assert assignment and assignment.status == "OFFERED"
         detail = await CaseService(session).detail(1, "reporter", incident.id)
         assert detail.severity == "CRITICAL"
         shop.latitude = 19
-        replay = await trigger_sos(session, 1, user, "sos-immediate-offer-111")
+        replay, created = await trigger_sos(session, 1, user, "sos-immediate-offer-111")
+        assert not created
         assert replay.id == incident.id and replay.latitude == 18.52
 
 @pytest.mark.asyncio

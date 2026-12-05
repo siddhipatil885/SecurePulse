@@ -25,8 +25,13 @@ export async function registerMarshalPush(origin: string, token: string) {
       description: 'New response offers that need a quick decision',
       importance: Notifications.AndroidImportance.MAX,
       sound: 'assignment-alarm.wav',
+      bypassDnd: true,
+      audioAttributes: {
+        usage: Notifications.AndroidAudioUsage.ALARM,
+        contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+      },
       vibrationPattern: [0, 500, 250, 500, 250, 800],
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
     });
   }
   let permission = await Notifications.getPermissionsAsync();

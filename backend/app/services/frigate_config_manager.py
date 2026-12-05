@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
 import logging
 import os
 from pathlib import Path
 import re
-import shutil
+import tempfile
+from urllib.parse import urlsplit
 
 import httpx
 import yaml
@@ -61,12 +62,25 @@ def _atomic_write_yaml(config_path: Path, payload: dict) -> None:
     rendered = yaml.safe_dump(payload, sort_keys=False, default_flow_style=False)
     # Re-parse rendered YAML before replacing the active config file.
     _validate_frigate_doc(yaml.safe_load(rendered))
-    tmp_path = config_path.with_suffix(".yml.tmp")
-    tmp_path.write_text(rendered, encoding="utf-8")
-    os.replace(tmp_path, config_path)
+    _write_private_file(config_path, rendered.encode("utf-8"))
 
 
-async def _reload_and_verify_frigate(camera_name: str, settings: Settings) -> None:
+def _write_private_file(path: Path, contents: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".securepulse-", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(contents)
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.close()
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+async def _reload_and_verify_frigate(
+    camera_name: str, settings: Settings, *, present: bool = True
+) -> None:
     """Trigger a safe Frigate restart and verify the registered camera appears."""
     base_url = settings.frigate_url.rstrip("/")
     async with httpx.AsyncClient(timeout=10.0, verify=settings.frigate_verify_ssl, trust_env=False) as client:
@@ -76,14 +90,31 @@ async def _reload_and_verify_frigate(camera_name: str, settings: Settings) -> No
                 json={"user": settings.frigate_username, "password": settings.frigate_password},
             )
             login.raise_for_status()
-        restart = await client.post(f"{base_url}/api/restart")
-        restart.raise_for_status()
-        config_res = await client.get(f"{base_url}/api/config")
-        config_res.raise_for_status()
-        config_data = config_res.json()
-        cameras = config_data.get("cameras") if isinstance(config_data, dict) else None
-        if not isinstance(cameras, dict) or camera_name not in cameras:
-            raise RuntimeError(f"Camera {camera_name} did not appear in Frigate /api/config after reload")
+        try:
+            restart = await client.post(f"{base_url}/api/restart")
+            restart.raise_for_status()
+        except (httpx.ReadError, httpx.RemoteProtocolError):
+            # Frigate can stop before the restart response reaches the client.
+            pass
+
+        async with asyncio.timeout(75):
+            while True:
+                try:
+                    response = await client.get(f"{base_url}/api/config")
+                    response.raise_for_status()
+                    data = response.json()
+                    cameras = data.get("cameras") if isinstance(data, dict) else None
+                    if isinstance(cameras, dict) and (camera_name in cameras) == present:
+                        return
+                except (httpx.HTTPError, ValueError):
+                    pass
+                await asyncio.sleep(1)
+
+
+def _stream_secret_path(camera_name: str, settings: Settings) -> Path | None:
+    if settings.frigate_stream_secrets_dir:
+        return Path(settings.frigate_stream_secrets_dir) / f"FRIGATE_STREAM_{camera_name.upper()}"
+    return None
 
 
 async def register_camera_in_frigate(
@@ -106,16 +137,13 @@ async def register_camera_in_frigate(
             503,
         )
 
-    backup_path = config_path.with_name(
-        f"{config_path.name}.bak.{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-    )
     try:
-        raw = config_path.read_text(encoding="utf-8")
+        raw = config_path.read_bytes()
         doc = _validate_frigate_doc(yaml.safe_load(raw))
-    except (OSError, yaml.YAMLError, ValueError) as error:
+    except (OSError, yaml.YAMLError, ValueError):
         raise ApplicationError(
             "FRIGATE_CONFIG_INVALID",
-            f"Existing Frigate configuration could not be validated: {error}",
+            "Existing Frigate configuration could not be validated.",
             500,
         ) from None
 
@@ -127,10 +155,18 @@ async def register_camera_in_frigate(
         )
 
     go2rtc = doc.setdefault("go2rtc", {})
-    if isinstance(go2rtc, dict):
-        streams = go2rtc.setdefault("streams", {})
-        if isinstance(streams, dict):
-            streams[camera_key] = rtsp_source_url
+    streams = go2rtc.setdefault("streams", {}) if isinstance(go2rtc, dict) else None
+    if not isinstance(streams, dict):
+        raise ApplicationError("FRIGATE_CONFIG_INVALID", "Frigate streams must be a mapping.", 500)
+    if camera_key in streams:
+        raise ApplicationError("DUPLICATE_CAMERA", "A matching Frigate stream already exists.", 409)
+
+    source = urlsplit(rtsp_source_url)
+    # Query strings can carry camera access tokens as well as URL userinfo.
+    secret_path = _stream_secret_path(camera_key, settings) if (
+        source.username is not None or source.query
+    ) else None
+    streams[camera_key] = f"{{{secret_path.name}}}" if secret_path else rtsp_source_url
 
     doc["cameras"][camera_key] = {
         "ffmpeg": {
@@ -164,14 +200,28 @@ async def register_camera_in_frigate(
         },
     }
 
-    shutil.copy2(config_path, backup_path)
+    with tempfile.NamedTemporaryFile(
+        dir=config_path.parent, prefix=f"{config_path.name}.bak.", delete=False
+    ) as backup:
+        backup.write(raw)
+        backup_path = Path(backup.name)
+
+    config_written = False
     try:
+        if secret_path:
+            _write_private_file(secret_path, rtsp_source_url.encode("utf-8"))
         _atomic_write_yaml(config_path, doc)
+        config_written = True
         if settings.frigate_auto_reload:
             await _reload_and_verify_frigate(camera_key, settings)
-    except Exception as error:
+    except (Exception, asyncio.CancelledError) as error:
         logger.error("Frigate camera update failed for %s; rolling back configuration: %s", camera_key, type(error).__name__)
-        shutil.copy2(backup_path, config_path)
+        if config_written:
+            await rollback_camera_in_frigate(camera_key, settings, backup_path)
+        elif secret_path:
+            secret_path.unlink(missing_ok=True)
+        if isinstance(error, asyncio.CancelledError):
+            raise
         raise ApplicationError(
             "FRIGATE_RELOAD_FAILED",
             "Failed to apply camera configuration to Frigate; previous configuration was restored.",
@@ -184,23 +234,36 @@ async def rollback_camera_in_frigate(
     frigate_camera_name: str,
     settings: Settings,
     backup_path: Path | None = None,
+    *,
+    restoring_removed_camera: bool = False,
 ) -> None:
     """Restore previous Frigate configuration if database persistence fails or camera is removed."""
     config_path = resolve_frigate_config_path(settings)
     if backup_path and backup_path.is_file():
-        shutil.copy2(backup_path, config_path)
+        _write_private_file(config_path, backup_path.read_bytes())
+    elif not config_path.is_file():
         return
-    if not config_path.is_file():
-        return
-    try:
-        doc = _validate_frigate_doc(yaml.safe_load(config_path.read_text(encoding="utf-8")))
-    except (OSError, yaml.YAMLError, ValueError):
-        return
-    doc["cameras"].pop(frigate_camera_name, None)
-    go2rtc = doc.get("go2rtc")
-    if isinstance(go2rtc, dict) and isinstance(go2rtc.get("streams"), dict):
-        go2rtc["streams"].pop(frigate_camera_name, None)
-    _atomic_write_yaml(config_path, doc)
+    else:
+        doc = _validate_frigate_doc(yaml.safe_load(config_path.read_bytes()))
+        doc["cameras"].pop(frigate_camera_name, None)
+        go2rtc = doc.get("go2rtc")
+        if isinstance(go2rtc, dict) and isinstance(go2rtc.get("streams"), dict):
+            go2rtc["streams"].pop(frigate_camera_name, None)
+        _atomic_write_yaml(config_path, doc)
+
+    secret_path = _stream_secret_path(frigate_camera_name, settings)
+    if secret_path and not restoring_removed_camera:
+        secret_path.unlink(missing_ok=True)
+    if settings.frigate_auto_reload:
+        try:
+            await _reload_and_verify_frigate(frigate_camera_name, settings, present=restoring_removed_camera)
+        except Exception as error:
+            logger.error("Frigate rollback reload could not be verified: %s", type(error).__name__)
+            raise ApplicationError(
+                "FRIGATE_ROLLBACK_RELOAD_FAILED",
+                "Previous configuration was restored on disk, but Frigate could not confirm the rollback.",
+                502,
+            ) from None
 
 
 async def remove_camera_from_frigate(
@@ -228,10 +291,11 @@ async def remove_camera_from_frigate(
     if not in_cameras and not in_streams:
         return False, None
 
-    backup_path = config_path.with_name(
-        f"{config_path.name}.bak.{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
-    )
-    shutil.copy2(config_path, backup_path)
+    with tempfile.NamedTemporaryFile(
+        dir=config_path.parent, prefix=f"{config_path.name}.bak.", delete=False
+    ) as backup:
+        backup.write(config_path.read_bytes())
+        backup_path = Path(backup.name)
     doc["cameras"].pop(camera_key, None)
     if in_streams:
         go2rtc["streams"].pop(camera_key, None)
@@ -250,7 +314,7 @@ async def remove_camera_from_frigate(
                 restart.raise_for_status()
     except Exception as error:
         logger.error("Frigate camera removal failed for %s; rolling back configuration: %s", camera_key, type(error).__name__)
-        shutil.copy2(backup_path, config_path)
+        _write_private_file(config_path, backup_path.read_bytes())
         raise ApplicationError(
             "FRIGATE_RELOAD_FAILED",
             "Failed to remove camera from Frigate; previous configuration was restored.",

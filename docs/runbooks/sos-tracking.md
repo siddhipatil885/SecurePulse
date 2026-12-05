@@ -23,6 +23,10 @@ reuse their open SOS. After closure, a new tap creates a fresh incident.
 Owners can attach JPG/PNG/MP4 after dispatch from the dashboard SOS receipt or the
 mobile SOS detail screen. Upload failure does not undo the saved SOS or dispatch.
 Evidence uses existing private storage, size/type checks and access controls.
+After the SOS is saved, the backend tries up to three enabled cameras on that
+shop and attaches the first available JPEG as private evidence. Open or refresh
+the incident to see it. The attempt is best effort and runs just after the press,
+so a camera failure or backend shutdown does not postpone dispatch.
 
 ## Physical panic buttons
 
@@ -35,9 +39,24 @@ credentials are bound to a shop and owner; the press cannot supply a destination
 or another property. Revoking the button or removing its owner's access blocks
 subsequent presses. The device receives a receipt, without private evidence.
 
-This is the authenticated HTTP hardware integration contract. Electrical wiring,
-gateway firmware and a live button-to-marshal drill require the actual device.
-Do not place the device credential in a URL, browser bundle or source control.
+For compatible Bluetooth or Zigbee buttons, install the
+[Home Assistant gateway package](../../backend/deployment/home-assistant/securepulse_panic.yaml).
+Enable Home Assistant packages, then add the package and put
+`securepulse_panic_url` (the full HTTPS press URL) and
+`securepulse_panic_token` in the gateway's private `secrets.yaml`. Pair the
+button via its Home Assistant integration, such as BTHome for supported BLE
+buttons or ZHA/Zigbee2MQTT for supported Zigbee buttons.
+
+For buttons exposed as `event.*` entities, copy the
+[event blueprint](../../backend/deployment/home-assistant/panic_event_blueprint.yaml)
+into `blueprints/automation/securepulse/`, reload automations, select the paired
+entity and enter the observed event type. For devices exposed as device
+triggers, select the exact press action in the Home Assistant automation UI and
+call `script.securepulse_panic_press`. Install a separate package/action name
+and credential for each button if a gateway serves multiple properties.
+The script retries transient failures using the same press key and posts a
+local failure notice if it receives no SOS receipt. Test only against an
+isolated property before pairing a live button.
 
 ## ETA routing
 

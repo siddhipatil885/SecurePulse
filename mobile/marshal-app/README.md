@@ -31,7 +31,11 @@ On sign-in the app asks for notification permission, registers an Expo push
 token, and enables the marshal's dispatch-alert preference. New assignment
 offers use a high-priority notification, a dedicated Android alert channel,
 vibration, and `assets/assignment-alarm.wav`. Tapping an alert opens that job.
-The foreground repeating alarm remains as a backup while the app is open.
+The foreground alarm repeats while there is a live, unsilenced offer. Push
+expires with the offer, so an offline phone should not get a late alarm.
+Android uses alarm audio attributes. Use **Open Do Not Disturb access** to
+allow the app, then verify the existing **Urgent marshal assignments** channel
+in Android settings. On iPhone, enable the app's Time Sensitive Notifications.
 
 Link this app to an Expo project with `npx eas-cli@latest init`, set its UUID as
 `EXPO_PUBLIC_EXPO_PROJECT_ID` in `.env` and in the selected EAS build
@@ -45,8 +49,14 @@ npx eas-cli@latest build --profile development --platform android
 npx expo start --dev-client --port 8082
 ```
 
-Notification sounds still follow the phone's channel, focus and volume
-settings; those cannot be overridden by the app.
+For standalone internal builds, run
+`npx eas-cli@latest build --profile preview --platform all`. Use the production
+profile for store-signed distribution. Verify a live offer on locked Android and
+iPhone devices with normal, silent and Do Not Disturb or Focus settings. Compare
+what happens when the offer is live, when it expires, and when it is accepted
+elsewhere. A locked or terminated app uses the operating system's notification
+sound rather than the in-app audio loop. iPhone silent-switch bypass requires
+Apple's separate Critical Alerts approval.
 There is no web sign-in or default backend. Session credentials are kept in
 SecureStore and validated before restored access. Account provisioning is an
 administrator operation; no marshal is created automatically.

@@ -1,0 +1,40 @@
+blueprint:
+  name: SecurePulse panic button event
+  description: Forward an intentional press from a paired Bluetooth or Zigbee event entity.
+  domain: automation
+  input:
+    button:
+      name: Paired button event entity
+      selector:
+        entity:
+          filter:
+            - domain: event
+    press_type:
+      name: Event type reported for the chosen press
+      selector:
+        text:
+
+mode: parallel
+max: 5
+variables:
+  press_type: !input press_type
+triggers:
+  - trigger: state
+    entity_id: !input button
+    not_from:
+      - unknown
+      - unavailable
+    not_to:
+      - unknown
+      - unavailable
+conditions:
+  - condition: template
+    value_template: >
+      {{ trigger.from_state is not none and trigger.to_state is not none
+         and trigger.from_state.state != trigger.to_state.state
+         and trigger.to_state.attributes.get('event_type') == press_type
+         and 0 <= as_timestamp(now()) - as_timestamp(trigger.to_state.state, 0) < 10 }}
+actions:
+  - action: script.securepulse_panic_press
+    data:
+      press_event_id: "{{ trigger.to_state.context.id }}"

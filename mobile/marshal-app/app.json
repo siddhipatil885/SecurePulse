@@ -11,6 +11,9 @@
       "bundleIdentifier": "com.securepulse.marshal",
       "buildNumber": "1",
       "supportsTablet": false,
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
+      },
       "infoPlist": {
         "NSLocationWhenInUseUsageDescription": "SecurePulse shares your location with your dispatcher while you are responding to an active assignment.",
         "NSLocationAlwaysAndWhenInUseUsageDescription": "SecurePulse shares your location with your dispatcher during an active response, including while the app is in the background.",
@@ -29,7 +32,8 @@
         "ACCESS_FINE_LOCATION",
         "ACCESS_BACKGROUND_LOCATION",
         "FOREGROUND_SERVICE",
-        "FOREGROUND_SERVICE_LOCATION"
+        "FOREGROUND_SERVICE_LOCATION",
+        "ACCESS_NOTIFICATION_POLICY"
       ]
     },
     "plugins": [
