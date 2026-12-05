@@ -97,10 +97,29 @@ marshal signs out.
 Location and push behavior still need physical-device acceptance using an EAS
 development/release build; Expo Go cannot verify either background service.
 
+## Offline retry recovery
+
+Assignment status updates (`accept`, `decline`, progress transitions), field
+notes, and incident chat messages that fail with a transient network or 5xx/429
+error are saved to an origin-scoped `SecureStore` retry queue (`offlineQueue.ts`,
+bounded to 50 items, exponential backoff from 2s to 60s, max 8 attempts).
+
+- Queued actions flush automatically when the active workspace poll reconnects,
+  or on demand via **Retry queued updates** in the app banner.
+- `401` responses pause flushing without discarding queued actions so the marshal
+  can re-authenticate; non-retryable `4xx` conflicts (such as `409` version
+  conflicts) drop the conflicting item and surface the server reason.
+- Signing out clears the offline queue so a subsequent user never replays prior
+  actions.
+
+Physical-device cellular disconnect/reconnect behavior still requires external
+device acceptance testing.
+
 ## Verification
 
 ```sh
 npm run typecheck
+node --test tests/activeLocation.test.cjs tests/localization.test.cjs tests/offlineQueue.test.cjs
 npx expo-doctor@latest
 npx expo export --platform android --platform ios --output-dir dist
 # from backend/

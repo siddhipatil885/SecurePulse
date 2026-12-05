@@ -13,6 +13,7 @@ import { EvidencePhoto, type Evidence } from './EvidencePhoto';
 import { registerMarshalPush, unregisterMarshalPush } from './push';
 import { startActiveLocationTracking, stopActiveLocationTracking } from './activeLocation';
 import { LanguageBoot, LanguagePicker, speakEmergency, useLanguage } from './localization';
+import { ApiResponseError, clearOfflineQueue, enqueueOfflineAction, flushOfflineQueue, isRetryableError, loadOfflineQueue, RetryableRequestError } from './offlineQueue';
 
 type Workspace = { property_id: number; property_name: string; service_area: string | null; on_duty: boolean; available: boolean; verification_status: string };
 type TeamMember = { assignment_id: number; marshal_profile_id: number; name: string | null; status: string; role: string | null };
@@ -60,6 +61,8 @@ function Marshal() {
   const [synced, setSynced] = useState<string | null>(null);
   const [trackingMessage, setTrackingMessage] = useState<string | null>(null);
   const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const tokenRef = useRef<string | null>(null);
   const dutyRef = useRef(false);
@@ -78,6 +81,8 @@ function Marshal() {
     selectedRef.current = null;
     setHistoryPage(1); setMoreHistory(false); setTab('jobs');
     setNearby([]); setSelectedBackups([]); setTeamRole(''); setPushMessage(null);
+    setQueuedCount(0); setQueueNotice(null);
+    await clearOfflineQueue().catch(() => undefined);
     await stopActiveLocationTracking().catch(() => undefined);
     setSession(null); setWorkspace(null); setJobs([]); setJobsLoaded(false); setHistory([]); setSelected(null); setNote(''); setSynced(null);
     await SecureStore.deleteItemAsync(storageKey);
@@ -89,11 +94,11 @@ function Marshal() {
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
       const response = await fetch(`${origin}/api/v1/${path}`, { method: method ?? (body === undefined ? 'GET' : 'POST'), headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal });
-      if (response.status === 401) { if (token && token === tokenRef.current) await clearSession(); throw new Error('Please sign in again.'); }
-      if (!response.ok) { const result = await response.json().catch(() => null); throw new Error(result?.error?.message ?? 'Unable to complete this action. Refresh and try again.'); }
+      if (response.status === 401) { if (token && token === tokenRef.current) await clearSession(); throw new ApiResponseError('Please sign in again.', 401); }
+      if (!response.ok) { const result = await response.json().catch(() => null); throw new ApiResponseError(result?.error?.message ?? 'Unable to complete this action. Refresh and try again.', response.status); }
       return response.status === 204 ? null : response.json();
     } catch (e) {
-      if (e instanceof Error && (e.name === 'AbortError' || e.message === 'Network request failed')) throw new Error('Connection lost. Reconnect and refresh before retrying.');
+      if (e instanceof Error && (e.name === 'AbortError' || e.message === 'Network request failed' || e.message === 'Failed to fetch')) throw new RetryableRequestError('Connection lost. Reconnect and refresh before retrying.');
       throw e;
     } finally { clearTimeout(timeout); }
   }
@@ -121,6 +126,44 @@ function Marshal() {
     finally { setBusy(false); }
   }
 
+  async function retryQueued(force = false) {
+    if (!origin || !tokenRef.current) return;
+    const result = await flushOfflineQueue({
+      origin,
+      force,
+      send: (path, body, method) => request(path, body, undefined, method),
+    });
+    setQueuedCount(result.remaining);
+    if (result.dropped.length > 0) {
+      setError(result.dropped.map(item => item.reason).join(' '));
+    }
+    if (result.flushed > 0) {
+      setQueueNotice(
+        result.remaining > 0
+          ? `Synced ${result.flushed} queued update(s); ${result.remaining} remaining.`
+          : `Synced ${result.flushed} queued update(s).`,
+      );
+      await refresh().catch(() => undefined);
+    } else if (result.remaining === 0 && result.dropped.length === 0) {
+      setQueueNotice(null);
+    }
+  }
+
+  async function sendOrQueue(path: string, body: unknown, label: string, method: 'POST' | 'PUT' = 'POST') {
+    try {
+      await request(path, body, undefined, method);
+      return false;
+    } catch (e) {
+      if (origin && isRetryableError(e)) {
+        const next = await enqueueOfflineAction({ origin, path, method, body, label });
+        setQueuedCount(next.length);
+        setQueueNotice(`Connection lost. Saved "${label}" to offline retry queue (${next.length} pending).`);
+        return true;
+      }
+      throw e;
+    }
+  }
+
   useEffect(() => { void (async () => {
     try {
       const saved = await SecureStore.getItemAsync(storageKey);
@@ -131,6 +174,13 @@ function Marshal() {
           dutyRef.current = fresh.on_duty && fresh.available;
           setWorkspace(fresh);
           setSession(parsed.session);
+          if (origin) {
+            const pendingQueue = await loadOfflineQueue(origin);
+            setQueuedCount(pendingQueue.length);
+            if (pendingQueue.length > 0) {
+              setQueueNotice(`${pendingQueue.length} offline update(s) waiting to sync.`);
+            }
+          }
         } else await SecureStore.deleteItemAsync(storageKey);
       }
     } catch { setError('Connect to the server and sign in to restore your session.'); }
@@ -144,6 +194,7 @@ function Marshal() {
       if (!active || AppState.currentState !== 'active') return;
       if (Date.parse(session.expires_at) <= Date.now()) { await clearSession(); return; }
       try {
+        await retryQueued(false);
         const fresh = await refresh();
         if (active && dutyRef.current && fresh?.on_duty && fresh.available) await request('dispatch/marshal/availability', { property_id: fresh.property_id, on_duty: fresh.on_duty, available: fresh.available }, undefined, 'PUT');
         if (active) setError(null);
@@ -280,15 +331,27 @@ function Marshal() {
 
   async function update(action: string) {
     if (!selected) return;
+    let queued = false;
     try {
-      await request(`dispatch/offers/${selected.id}/${action === 'accept' || action === 'decline' ? action : 'progress'}`, { expected_version: selected.version, ...(!['accept', 'decline'].includes(action) ? { status: action } : {}) });
-    } finally { await refresh(); }
+      queued = await sendOrQueue(
+        `dispatch/offers/${selected.id}/${action === 'accept' || action === 'decline' ? action : 'progress'}`,
+        { expected_version: selected.version, ...(!['accept', 'decline'].includes(action) ? { status: action } : {}) },
+        names[action] ?? readable(action),
+      );
+    } finally {
+      if (!queued) await refresh();
+    }
   }
 
   async function saveNote() {
     if (!selected || !note.trim()) return;
-    await request(`marshal/assignments/${selected.id}/notes`, { text: note.trim(), expected_version: selected.version });
-    setNote(''); await refresh();
+    const queued = await sendOrQueue(
+      `marshal/assignments/${selected.id}/notes`,
+      { text: note.trim(), expected_version: selected.version },
+      'Response note',
+    );
+    setNote('');
+    if (!queued) await refresh();
   }
 
   async function captureEvidence(kind: 'photo' | 'video' | 'library') {
@@ -314,9 +377,14 @@ function Marshal() {
   async function sendChat() {
     if (!selected || !chatDraft.trim()) return;
     const body = chatDraft.trim();
-    await request(`marshal/assignments/${selected.id}/messages`, { body, client_message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` });
+    const queued = await sendOrQueue(
+      `marshal/assignments/${selected.id}/messages`,
+      { body, client_message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` },
+      'Incident message',
+    );
     if (selectedRef.current !== selected.id) return;
     setChatDraft(current => current.trim() === body ? '' : current);
+    if (queued) return;
     const result = await request(`marshal/assignments/${selected.id}/messages`);
     if (selectedRef.current === selected.id) setChat(result.items);
   }
@@ -368,6 +436,13 @@ function Marshal() {
   return <View style={{ flex: 1 }}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void run(refresh).finally(() => setRefreshing(false)); }} />}>
     <View style={s.row}><View><Text style={s.eyebrow}>SECUREPULSE MARSHAL</Text><Text style={s.title}>{selected ? 'Your response' : tab === 'history' ? 'Past responses' : tab === 'account' ? 'Your account' : 'Let’s make a difference.'}</Text></View><View style={s.avatar}><Text style={{ fontWeight: '800', color: '#18332B' }}>QRT</Text></View></View>
     <Text style={s.muted}>{workspace?.service_area || workspace?.property_name || 'Connecting…'}{synced ? ` · Updated ${synced}` : ''}</Text>
+    {(queuedCount > 0 || queueNotice) && (
+      <View style={s.card}>
+        <Text style={s.label}>OFFLINE RETRY QUEUE</Text>
+        <Text style={s.body}>{queueNotice || `${queuedCount} update(s) queued for retry.`}</Text>
+        {queuedCount > 0 && <Button secondary label="Retry queued updates" disabled={busy} onPress={() => void run(() => retryQueued(true))} />}
+      </View>
+    )}
     {errorNotice}
     <IncomingAlarm offerIds={jobs.filter(job => job.status === 'OFFERED' && Date.parse(job.expires_at) > now).map(job => job.id)} />
     {selected ? <>
