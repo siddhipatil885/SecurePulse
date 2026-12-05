@@ -28,7 +28,14 @@ export function ProfileScreen() {
     catch (error) { setMessage(error instanceof Error ? error.message : 'Unable to change password.'); }
     finally { setBusy(false); }
   }
-  return <Screen><Text style={ui.title}>{state.profile?.name}</Text><Notice>{state.profile?.email}</Notice>
+  return <Screen><Text accessibilityRole="header" style={ui.title}>{state.profile?.name}</Text><Notice>{state.profile?.email}</Notice>
+    <Text style={ui.heading}>Property access</Text>
+    {!state.profile?.properties.length && <Notice>No property has been assigned. Contact your administrator.</Notice>}
+    {state.profile?.properties.map(property => <View key={property.id} style={ui.card}>
+      <Text style={ui.heading}>{property.name}</Text><Notice>Role: {property.role}</Notice>
+      {canReport(property) ? <PrimaryButton label={property.id === propertyId ? 'Selected property' : 'Select property'} disabled={property.id === propertyId} onPress={() => selectProperty(property.id)} />
+        : <Notice>Use the operator or marshal interface for this membership.</Notice>}
+    </View>)}
     <Text style={ui.heading}>Profile name</Text>
     <TextInput accessibilityLabel="Profile name" style={ui.input} value={name} onChangeText={setName} maxLength={255} editable={!busy} />
     <PrimaryButton label={busy ? 'Saving…' : 'Save name'} onPress={() => void saveName()} disabled={busy || !name.trim()} />
@@ -39,13 +46,6 @@ export function ProfileScreen() {
     <TextInput accessibilityLabel="Confirm new password" style={ui.input} value={confirmation} onChangeText={setConfirmation} secureTextEntry maxLength={128} editable={!busy} />
     <PrimaryButton label={busy ? 'Saving…' : 'Change password'} onPress={() => void savePassword()} disabled={busy || !currentPassword || newPassword.length < 12} />
     {message && <Text accessibilityRole="alert" style={ui.error}>{message}</Text>}
-    <Text style={ui.heading}>Property access</Text>
-    {!state.profile?.properties.length && <Notice>No property has been assigned. Contact your administrator.</Notice>}
-    {state.profile?.properties.map(property => <View key={property.id} style={ui.card}>
-      <Text style={ui.heading}>{property.name}</Text><Notice>Role: {property.role}</Notice>
-      {canReport(property) ? <PrimaryButton label={property.id === propertyId ? 'Selected property' : 'Select property'} disabled={property.id === propertyId} onPress={() => selectProperty(property.id)} />
-        : <Notice>Use the operator or marshal interface for this membership.</Notice>}
-    </View>)}
     <Notice>Signing out also ends your other reporter sessions when the server is reachable.</Notice>
     <PrimaryButton label="Sign out" onPress={() => void session.logout()} />
   </Screen>;

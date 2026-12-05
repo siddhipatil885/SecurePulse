@@ -146,9 +146,7 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
       </aside>
       
       <main className="dashboard-main" id="workspace-content" tabIndex={-1}>
-        <div className="workspace-heading"><div><p className="section-eyebrow">PROPERTY OPERATIONS</p><h2>{view === 'monitoring' ? 'Your security, in focus.' : view === 'mqtt' ? 'MQTT Inbox' : view === 'replay' ? 'Incident Replay' : 'Every incident. One workspace.'}</h2><p>{view === 'monitoring' ? 'Live cameras, security alerts, and response activity.' : view === 'mqtt' ? 'Inspect and retry camera events.' : view === 'replay' ? 'Review how detection settings affect camera events.' : 'Review evidence and coordinate the next response.'}</p></div></div>
-        <SecuritySummary status={systemStatus} />
-        <SOSPanel key={`sos:${property.id}`} property={property} onChanged={() => setRevision(value => value + 1)} />
+        <div className="workspace-heading"><h2>{view === 'monitoring' ? t('Live monitoring', language) : view === 'mqtt' ? 'MQTT Inbox' : view === 'replay' ? 'Incident Replay' : 'Incident desk'}</h2></div>
         <nav className="workspace-tabs" aria-label={t('Dashboard views', language)}><button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}>{t('Live monitoring', language)}</button>
           <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}>{t('Incidents', language)} ({overview.total_incidents})</button>
           {property.role === 'owner' && (
@@ -162,6 +160,8 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
               {showOnboarding ? t('Hide camera wizard', language) : `+ ${t('Add camera', language)}`}
             </button>
           )}</nav>
+        <SecuritySummary status={systemStatus} />
+        <SOSPanel key={`sos:${property.id}`} property={property} onChanged={() => setRevision(value => value + 1)} />
         {!streamConnected && <p role="status">{t('Live connection interrupted. Reconnecting; data refreshes automatically.', language)}</p>}
         {view === 'monitoring' && showOnboarding && property.role !== 'reporter' && (
           <CameraOnboardingWizard

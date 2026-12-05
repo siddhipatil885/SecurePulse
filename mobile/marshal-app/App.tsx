@@ -10,13 +10,14 @@ import * as ImagePicker from 'expo-image-picker';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import { IncomingAlarm } from './IncomingAlarm';
+import { Onboarding } from './Onboarding';
 import { EvidencePhoto, type Evidence } from './EvidencePhoto';
 import { registerMarshalPush, unregisterMarshalPush } from './push';
 import { startActiveLocationTracking, stopActiveLocationTracking, startDutyLocationTracking, stopDutyLocationTracking } from './activeLocation';
 import { LanguageBoot, LanguagePicker, speakEmergency, useLanguage } from './localization';
 import { ApiResponseError, clearOfflineQueue, enqueueOfflineAction, flushOfflineQueue, isRetryableError, loadOfflineQueue, QueueFullError, RetryableRequestError } from './offlineQueue';
 
-type Workspace = { property_id: number; property_name: string; service_area: string | null; on_duty: boolean; available: boolean; verification_status: string; territory?: { property_id: number; property_name: string; primary: boolean }[] };
+type Workspace = { property_id: number; property_name: string; service_area: string | null; on_duty: boolean; available: boolean; verification_status: string; onboarding_required?: boolean; territory?: { property_id: number; property_name: string; primary: boolean }[] };
 type TeamMember = { assignment_id: number; marshal_profile_id: number; name: string | null; status: string; role: string | null };
 type NearbyMarshal = { marshal_profile_id: number; name: string | null; distance_m: number | null };
 type Job = { id: number; property_name: string; cross_property?: boolean; distance_m?: number | null; eta_seconds?: number | null; status: string; version: number; incident_type: string; severity: string | null; description: string | null; address: string | null; latitude: number | null; longitude: number | null; expires_at: string; required_capabilities?: string[]; team_key?: string | null; team_role?: string | null; team?: TeamMember[]; evidence?: Evidence[]; timeline?: { id: number; status: string; note: string | null; at: string }[] };
@@ -68,9 +69,11 @@ function Marshal() {
   const [moreHistory, setMoreHistory] = useState(false);
   const [selected, setSelected] = useState<Job | null>(null);
   const [tab, setTab] = useState<'jobs' | 'history' | 'account'>('jobs');
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [note, setNote] = useState('');
+  const [reviewSummary, setReviewSummary] = useState('');
   const [nearby, setNearby] = useState<NearbyMarshal[]>([]);
   const [selectedBackups, setSelectedBackups] = useState<number[]>([]);
   const [teamRole, setTeamRole] = useState('');
@@ -103,7 +106,7 @@ function Marshal() {
     tokenRef.current = null;
     accountIdRef.current = null;
     selectedRef.current = null;
-    setHistoryPage(1); setMoreHistory(false); setTab('jobs');
+    setHistoryPage(1); setMoreHistory(false); setTab('jobs'); setShowOnboarding(false);
     setNearby([]); setSelectedBackups([]); setTeamRole(''); setPushMessage(null);
     setQueuedCount(0); setQueueNotice(null);
     await stopActiveLocationTracking().catch(() => undefined);
@@ -403,10 +406,10 @@ function Marshal() {
       ...rawSession,
       account_id: sessionAccountId(rawSession, normalizedEmail) ?? normalizedEmail,
     };
-    await request('marshal/workspace', undefined, next.access_token);
+    const nextWorkspace: Workspace = await request('marshal/workspace', undefined, next.access_token);
     await request('reporter/language', { language }, next.access_token, 'PUT').catch(() => undefined);
     await SecureStore.setItemAsync(storageKey, JSON.stringify({ origin, session: next, accountEmail: normalizedEmail }));
-    generation.current++; setSession(next); setPassword('');
+    generation.current++; setWorkspace(nextWorkspace); setSession(next); setPassword('');
     if (origin && next.account_id) {
       const pendingQueue = await loadOfflineQueue(origin, next.account_id);
       setQueuedCount(pendingQueue.length);
@@ -424,6 +427,19 @@ function Marshal() {
     }
     await request('dispatch/marshal/availability', { property_id: workspace.property_id, on_duty: enabled, available: enabled }, undefined, 'PUT');
     dutyRef.current = enabled; await refresh();
+  }
+
+  useEffect(() => { setReviewSummary(''); }, [selected?.id]);
+
+  async function submitInvestigation() {
+    if (!selected || reviewSummary.trim().length < 10) return;
+    await request(`dispatch/offers/${selected.id}/progress`, {
+      expected_version: selected.version,
+      status: 'PENDING_REVIEW',
+      review_summary: reviewSummary.trim(),
+    });
+    setReviewSummary('');
+    await refresh();
   }
 
   async function open(job: Job) { setNote(''); setNearby([]); setSelectedBackups([]); setSelected(await request(`marshal/assignments/${job.id}`)); }
@@ -518,24 +534,41 @@ function Marshal() {
     await Linking.openURL(`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}&travelmode=driving`);
   }
 
+  async function signOut() {
+    let remoteFailed = false;
+    try { if (origin && session) await unregisterMarshalPush(origin, session.access_token); } catch { remoteFailed = true; }
+    try { if (workspace) await duty(false); } catch { remoteFailed = true; }
+    try { await request('auth/logout', {}); } catch { remoteFailed = true; }
+    finally { await clearSession(); }
+    if (remoteFailed) setError('Signed out on this phone. Connect to the server to confirm remote sign-out; your duty eligibility expires after five minutes without an update.');
+  }
+
+  const serverConfigured = !!origin && /^https?:\/\//.test(origin);
   const errorNotice = error && <View accessibilityRole="alert" style={s.error}><Text style={s.errorText}>{error}</Text></View>;
-  if (restoring) return <View style={s.center}><ActivityIndicator color={theme.primary} /><Text style={s.muted}>Restoring your sessionâ€¦</Text></View>;
+  if (restoring) return <View style={s.center}><ActivityIndicator color={theme.primary} /><Text style={s.muted}>Restoring your session…</Text></View>;
   if (!session) return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.login}>
-    <View style={s.logo}><Text style={s.logoText}>SP</Text></View><Text style={s.eyebrow}>SECUREPULSE â€¢ RESPONSE PARTNER</Text>
+    <View style={s.logo}><Text style={s.logoText}>SP</Text></View><Text style={s.eyebrow}>SECUREPULSE • RESPONSE PARTNER</Text>
     <LanguagePicker />
-    <Text style={s.hero}>Ready when{ '\n' }it matters.</Text><Text style={s.subtitle}>Your next response, one clear step at a time.</Text>
-    <View style={s.card}><Text style={s.title}>Marshal sign in</Text><Text style={s.muted}>Use the account provided by your dispatcher.</Text>
+    <Text accessibilityRole="header" style={s.hero}>Marshal sign in</Text>
+    <View style={s.card}><Text style={s.muted}>Use the account provided by your dispatcher.</Text>
+      {!serverConfigured && <Text accessibilityRole="alert" style={s.errorText}>Configure the marshal app server address before signing in.</Text>}
       <Text style={s.label}>Email address</Text><TextInput style={s.input} accessibilityLabel="Email address" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
       <Text style={s.label}>Password</Text><TextInput style={s.input} accessibilityLabel="Password" value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" />
-      {errorNotice}<Button label={busy ? 'Signing inâ€¦' : 'Sign in â†’'} disabled={busy || !email.trim() || !password} onPress={() => void run(signIn)} />
-    </View><Text style={s.footer}>Built for the people who show up.</Text>
+      {errorNotice}<Button label={busy ? 'Signing in…' : 'Sign in'} disabled={!serverConfigured || busy || !email.trim() || !password} onPress={() => void run(signIn)} />
+    </View>
   </ScrollView>;
 
   const pending = jobs.filter(job => job.status === 'OFFERED');
   const active = jobs.filter(job => job.status !== 'OFFERED');
-  return <View style={{ flex: 1 }}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void run(refresh).finally(() => setRefreshing(false)); }} />}>
-    <View style={s.row}><View style={{ flex: 1 }}><Text style={s.eyebrow}>SECUREPULSE MARSHAL</Text><Text style={s.title}>{selected ? 'Your response' : tab === 'history' ? 'Past responses' : tab === 'account' ? 'My coverage' : 'Letâ€™s make a difference.'}</Text></View><View style={s.avatar}><Text style={{ fontWeight: '800', color: theme.text }}>QRT</Text></View></View>
-    <Text style={s.muted}>{workspace?.service_area || workspace?.property_name || 'Connectingâ€¦'}{synced ? ` Â· Updated ${synced}` : ''}</Text>
+  const needsApproval = !!workspace && workspace.onboarding_required !== false && workspace.verification_status !== 'APPROVED';
+  return <View style={{ flex: 1 }}>
+    <IncomingAlarm offerIds={pending.filter(job => Date.parse(job.expires_at) > now).map(job => job.id)} />
+    {showOnboarding && workspace && origin ? <Onboarding status={workspace.verification_status} origin={origin} token={session.access_token}
+      request={request} refresh={refresh} signOut={signOut} close={() => setShowOnboarding(false)}
+      unauthorized={async failedToken => { if (failedToken === tokenRef.current) await expireSession(); }} /> : <>
+    <ScrollView key={selected ? selected.id : tab} keyboardShouldPersistTaps="handled" contentContainerStyle={s.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void run(refresh).finally(() => setRefreshing(false)); }} />}>
+    <View><Text style={s.eyebrow}>SECUREPULSE MARSHAL</Text><Text accessibilityRole="header" style={s.title}>{selected ? 'Your response' : tab === 'history' ? 'Past responses' : tab === 'account' ? 'My coverage' : 'Jobs'}</Text></View>
+    <Text style={s.muted}>{workspace?.service_area || workspace?.property_name || 'Connecting…'}{synced ? ` · Updated ${synced}` : ''}</Text>
     {(queuedCount > 0 || queueNotice) && (
       <View style={s.card}>
         <Text style={s.label}>OFFLINE RETRY QUEUE</Text>
@@ -544,38 +577,51 @@ function Marshal() {
       </View>
     )}
     {errorNotice}
-    <IncomingAlarm offerIds={jobs.filter(job => job.status === 'OFFERED' && Date.parse(job.expires_at) > now).map(job => job.id)} />
     {selected ? <>
-      <Button secondary label="â† Back to jobs" onPress={() => { selectedRef.current = null; setSelected(null); setNote(''); }} />
-      <View style={s.darkCard}><Text style={s.darkEyebrow}>RESPONSE #{selected.id}</Text><Text style={s.whiteTitle}>{readable(selected.incident_type)}</Text><Text style={s.white}>{selected.property_name}{selected.cross_property ? ' Â· Cross-property emergency' : ''}</Text><Text style={s.pill}>{names[selected.status] ?? selected.status}</Text></View>
+      <Button secondary label={tab === 'history' ? 'Back to history' : 'Back to jobs'} onPress={() => { selectedRef.current = null; setSelected(null); setNote(''); }} />
+      <View style={s.darkCard}><Text style={s.darkEyebrow}>RESPONSE #{selected.id}</Text><Text style={s.whiteTitle}>{readable(selected.incident_type)}</Text><Text style={s.white}>{selected.property_name}{selected.cross_property ? ' · Cross-property emergency' : ''}</Text><Text style={s.pill}>{names[selected.status] ?? selected.status}</Text></View>
+      {selected.status === 'OFFERED' && <View style={s.card}><Text style={s.title}>{readable(selected.incident_type)} emergency offer</Text>{selected.cross_property && <Text style={s.tag}>CROSS-PROPERTY ASSIGNMENT</Text>}<Text style={s.body}>From {selected.property_name}</Text><Text style={s.muted}>{selected.address || 'Incident address not supplied'}</Text><Text style={s.muted}>{selected.distance_m == null ? 'Distance unavailable' : `${(selected.distance_m / 1000).toFixed(1)} km away`}{selected.eta_seconds == null ? '' : ` · ETA ${Math.max(1, Math.round(selected.eta_seconds / 60))} min`}</Text><Text style={s.body}>{selected.description || 'No additional incident details supplied.'}</Text><Text style={s.muted}>{Math.max(0, Math.ceil((Date.parse(selected.expires_at) - now) / 1000))} seconds left to accept</Text>
+        <Button label="Accept response" disabled={busy || Date.parse(selected.expires_at) <= now} onPress={() => void run(() => update('accept'))} />
+        <Button secondary label="Decline assignment" disabled={busy} onPress={() => Alert.alert('Decline this assignment?', 'Dispatch will be notified so another responder can be offered this job.', [{ text: 'Keep assignment', style: 'cancel' }, { text: 'Decline', style: 'destructive', onPress: () => void run(() => update('decline')) }])} /></View>}
       <View style={s.card}><Text style={s.label}>DESTINATION</Text><Text style={s.title}>{selected.address || 'Address not supplied'}</Text><Text style={s.muted}>{selected.description || 'No additional incident details supplied.'}</Text>
         {selected.required_capabilities?.length ? <Text style={s.label}>Required capabilities: {selected.required_capabilities.join(', ')}</Text> : null}
-        <Button secondary label="Open directions â†—" disabled={busy || (!selected.address && selected.latitude === null)} onPress={() => void run(navigate)} /></View>
-      {selected.team_key && <View style={s.card}><Text style={s.title}>Response team</Text>{selected.team?.map(member => <View key={member.assignment_id} style={s.timeline}><Text style={s.body}>{member.name || `Marshal ${member.marshal_profile_id}`} Â· {names[member.status] ?? member.status}</Text>{member.role && <Text style={s.muted}>Task: {member.role}</Text>}</View>)}
+        <Button secondary label="Open directions ↗" disabled={busy || (!selected.address && selected.latitude === null)} onPress={() => void run(navigate)} /></View>
+      {selected.status === 'ACCEPTED' && <Button label="Start journey" disabled={busy} onPress={() => void run(() => update('EN_ROUTE'))} />}
+      {selected.status === 'EN_ROUTE' && <Button label="Confirm arrival" disabled={busy} onPress={() => void run(() => update('ON_SCENE'))} />}
+      {selected.status === 'ON_SCENE' && <Button label="Begin investigation" disabled={busy} onPress={() => void run(() => update('INVESTIGATING'))} />}
+      {['ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Response notes</Text><Text style={s.muted}>Record observations, actions, and the outcome. Your notes are visible to the property supervisor.</Text><TextInput accessibilityLabel="Incident note" multiline maxLength={2000} value={note} onChangeText={setNote} placeholder="What did you find?" placeholderTextColor={theme.muted} style={[s.input, s.multilineInput]} /><Button secondary label={busy ? 'Please wait…' : 'Save note'} disabled={busy || !note.trim()} onPress={() => void run(saveNote)} /></View>}
+      {selected.status === 'INVESTIGATING' && <View style={s.card}>
+        <Text accessibilityRole="header" style={s.title}>Investigation summary</Text>
+        <Text style={s.muted}>Describe the outcome in at least 10 characters before sending it to your supervisor.</Text>
+        <TextInput accessibilityLabel="Investigation summary" multiline maxLength={2000} value={reviewSummary} onChangeText={setReviewSummary} editable={!busy} style={[s.input, s.multilineInput]} />
+        <Button label="Submit investigation for review" disabled={busy || reviewSummary.trim().length < 10} onPress={() => void run(submitInvestigation)} />
+      </View>}
+      {selected.status === 'PENDING_REVIEW' && <View style={s.card}><Text style={s.title}>Submitted for supervisor review</Text><Text style={s.muted}>You’ll be notified when the supervisor approves closure or returns the investigation.</Text></View>}
+      {selected.team_key && <View style={s.card}><Text style={s.title}>Response team</Text>{selected.team?.map(member => <View key={member.assignment_id} style={s.timeline}><Text style={s.body}>{member.name || `Marshal ${member.marshal_profile_id}`} · {names[member.status] ?? member.status}</Text>{member.role && <Text style={s.muted}>Task: {member.role}</Text>}</View>)}
         {selected.team?.some(member => member.assignment_id !== selected.id && ['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(member.status)) && <><TextInput accessibilityLabel="Teammate task" value={teamRole} onChangeText={setTeamRole} placeholder="Task, e.g. check the north entrance" placeholderTextColor={theme.muted} style={s.input} /><View style={s.gap}>{selected.team.filter(member => member.assignment_id !== selected.id && ['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(member.status)).map(member => <Button key={member.assignment_id} secondary label={`Assign task to ${member.name || 'teammate'}`} disabled={busy || !teamRole.trim()} onPress={() => void run(() => assignTeamRole(member))} />)}</View></>}
       </View>}
-      {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Need another marshal?</Text><Text style={s.muted}>Find available responders near your latest location and invite them to this incident.</Text><Button secondary label="Find nearby marshals" disabled={busy} onPress={() => void run(findNearby)} />{nearby.map(candidate => <Pressable key={candidate.marshal_profile_id} accessibilityRole="checkbox" accessibilityState={{ checked: selectedBackups.includes(candidate.marshal_profile_id) }} onPress={() => setSelectedBackups(current => current.includes(candidate.marshal_profile_id) ? current.filter(id => id !== candidate.marshal_profile_id) : [...current, candidate.marshal_profile_id])} style={s.row}><Text style={s.body}>{selectedBackups.includes(candidate.marshal_profile_id) ? 'â˜‘' : 'â–¡'}  {candidate.name || `Marshal ${candidate.marshal_profile_id}`}</Text><Text style={s.muted}>{candidate.distance_m === null ? 'Distance unavailable' : `${(candidate.distance_m / 1000).toFixed(1)} km`}</Text></Pressable>)}{selectedBackups.length > 0 && <Button label={`Request backup (${selectedBackups.length})`} disabled={busy} onPress={() => void run(requestBackup)} />}</View>}
+      {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Need another marshal?</Text><Text style={s.muted}>Find available responders near your latest location and invite them to this incident.</Text><Button secondary label="Find nearby marshals" disabled={busy} onPress={() => void run(findNearby)} />{nearby.map(candidate => <Pressable key={candidate.marshal_profile_id} accessibilityRole="checkbox" accessibilityState={{ checked: selectedBackups.includes(candidate.marshal_profile_id) }} onPress={() => setSelectedBackups(current => current.includes(candidate.marshal_profile_id) ? current.filter(id => id !== candidate.marshal_profile_id) : [...current, candidate.marshal_profile_id])} style={s.row}><Text style={s.body}>{selectedBackups.includes(candidate.marshal_profile_id) ? '☑' : '□'}  {candidate.name || `Marshal ${candidate.marshal_profile_id}`}</Text><Text style={s.muted}>{candidate.distance_m === null ? 'Distance unavailable' : `${(candidate.distance_m / 1000).toFixed(1)} km`}</Text></Pressable>)}{selectedBackups.length > 0 && <Button label={`Request backup (${selectedBackups.length})`} disabled={busy} onPress={() => void run(requestBackup)} />}</View>}
       {['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW', 'COMPLETED'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Incident evidence</Text><Text style={s.muted}>Review the scene carefully. A person in an image is not a confirmed threat.</Text>
         {selected.evidence?.length ? selected.evidence.map(item => <EvidencePhoto key={`${item.source || 'incident'}:${selected.id}:${item.id}`} assignmentId={selected.id} item={item} origin={origin!} token={session.access_token} request={request} />) : <Text style={s.muted}>No evidence has been attached.</Text>}
         {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <View style={s.gap}><Button secondary label="Take photo" disabled={busy} onPress={() => void run(() => captureEvidence('photo'))} /><Button secondary label="Record video" disabled={busy} onPress={() => void run(() => captureEvidence('video'))} /><Button secondary label="Choose from phone" disabled={busy} onPress={() => void run(() => captureEvidence('library'))} /></View>}
       </View>}
-      {selected.status === 'OFFERED' ? <View style={s.card}><Text style={s.title}>{readable(selected.incident_type)} emergency offer</Text>{selected.cross_property && <Text style={s.tag}>CROSS-PROPERTY ASSIGNMENT</Text>}<Text style={s.body}>From {selected.property_name}</Text><Text style={s.muted}>{selected.address || 'Incident address not supplied'}</Text><Text style={s.muted}>{selected.distance_m == null ? 'Distance unavailable' : `${(selected.distance_m / 1000).toFixed(1)} km away`}{selected.eta_seconds == null ? '' : ` Â· ETA ${Math.max(1, Math.round(selected.eta_seconds / 60))} min`}</Text><Text style={s.body}>{selected.description || 'No additional incident details supplied.'}</Text><Text style={s.muted}>{Math.max(0, Math.ceil((Date.parse(selected.expires_at) - now) / 1000))} seconds left to accept</Text>
-        <Button label="Accept response" disabled={busy || Date.parse(selected.expires_at) <= now} onPress={() => void run(() => update('accept'))} />
-        <Button secondary label="Decline assignment" disabled={busy} onPress={() => Alert.alert('Decline this assignment?', 'Dispatch will be notified so another responder can be offered this job.', [{ text: 'Keep assignment', style: 'cancel' }, { text: 'Decline', style: 'destructive', onPress: () => void run(() => update('decline')) }])} /></View> : <View style={s.card}><Text style={s.title}>One step at a time</Text>{steps.map((step, index) => <View key={step} style={s.step}><View style={[s.dot, steps.indexOf(selected.status) >= index && s.dotDone]}><Text style={s.dotText}>{steps.indexOf(selected.status) >= index ? 'âœ“' : index + 1}</Text></View><Text style={s.stepText}>{names[step]}</Text></View>)}</View>}
-      {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <>
-        {['ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Response notes</Text><Text style={s.muted}>Record observations, actions, and the outcome. Your notes are visible to the property supervisor.</Text><TextInput accessibilityLabel="Incident note" multiline maxLength={2000} value={note} onChangeText={setNote} placeholder="What did you find?" placeholderTextColor={theme.muted} style={[s.input, { minHeight: 110, textAlignVertical: 'top' }]} /><Button secondary label={busy ? 'Please waitâ€¦' : 'Save note'} disabled={busy || !note.trim()} onPress={() => void run(saveNote)} /></View>}
-        <Button label={selected.status === 'ACCEPTED' ? 'Start journey â†’' : selected.status === 'EN_ROUTE' ? 'Confirm arrival' : selected.status === 'ON_SCENE' ? 'Begin investigation' : 'Submit investigation for review'} disabled={busy || (selected.status === 'INVESTIGATING' && note.trim().length < 10)} onPress={() => {
-          const next = selected.status === 'ACCEPTED' ? 'EN_ROUTE' : selected.status === 'EN_ROUTE' ? 'ON_SCENE' : selected.status === 'ON_SCENE' ? 'INVESTIGATING' : 'PENDING_REVIEW';
-          if (next === 'PENDING_REVIEW') void run(async () => { await request(`dispatch/offers/${selected.id}/progress`, { expected_version: selected.version, status: next, review_summary: note.trim() }); setNote(''); await refresh(); });
-          else void run(() => update(next));
-        }} />
-      </>}
-      {selected.status === 'PENDING_REVIEW' && <View style={s.card}><Text style={s.title}>Submitted for supervisor review</Text><Text style={s.muted}>Youâ€™ll be notified when the supervisor approves closure or returns the investigation.</Text></View>}
-      {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Incident chat</Text><Text style={s.muted}>Messages are shared with the response team and property operators.</Text>{chat.map(message => <View key={message.id} style={s.timeline}><Text style={s.label}>{message.mine ? 'You' : message.sender}</Text><Text style={s.body}>{message.body}</Text><Text style={s.muted}>{new Date(message.created_at).toLocaleTimeString()}</Text></View>)}<TextInput accessibilityLabel="Message response team" maxLength={2000} value={chatDraft} onChangeText={setChatDraft} placeholder="Message the teamâ€¦" placeholderTextColor={theme.muted} style={s.input} /><Button label="Send message" disabled={busy || !chatDraft.trim()} onPress={() => void run(sendChat)} /></View>}
+      {selected.status !== 'OFFERED' && <View style={s.card}><Text style={s.title}>Response progress</Text>{steps.map((step, index) => <View key={step} style={s.step}><View style={[s.dot, steps.indexOf(selected.status) >= index && s.dotDone]}><Text style={s.dotText}>{steps.indexOf(selected.status) >= index ? '✓' : index + 1}</Text></View><Text style={s.stepText}>{names[step]}</Text></View>)}</View>}
+      {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Incident chat</Text><Text style={s.muted}>Messages are shared with the response team and property operators.</Text>{chat.map(message => <View key={message.id} style={s.timeline}><Text style={s.label}>{message.mine ? 'You' : message.sender}</Text><Text style={s.body}>{message.body}</Text><Text style={s.muted}>{new Date(message.created_at).toLocaleTimeString()}</Text></View>)}<TextInput accessibilityLabel="Message response team" maxLength={2000} value={chatDraft} onChangeText={setChatDraft} placeholder="Message the team…" placeholderTextColor={theme.muted} style={s.input} /><Button label="Send message" disabled={busy || !chatDraft.trim()} onPress={() => void run(sendChat)} /></View>}
       <View style={s.card}><Text style={s.title}>Response timeline</Text>{selected.timeline?.map(event => <View key={event.id} style={s.timeline}><Text style={s.label}>{names[event.status] ?? event.status}</Text>{event.note && <Text style={s.body}>{event.note}</Text>}<Text style={s.muted}>{new Date(event.at).toLocaleString()}</Text></View>)}</View>
     </> : tab === 'jobs' ? <>
-      <View style={s.darkCard}><View style={s.row}><View style={{ flex: 1 }}><Text style={s.darkEyebrow}>YOUR SHIFT</Text><Text style={s.whiteTitle}>{workspace?.on_duty ? 'Youâ€™re on duty' : 'Take a moment. Get ready.'}</Text></View><Switch accessibilityLabel="On duty" value={workspace?.on_duty ?? false} disabled={busy || !workspace} onValueChange={value => void run(() => duty(value))} trackColor={{ false: theme.muted, true: '#66D2BE' }} thumbColor="#FFFFFF" /></View><Text style={s.white}>{workspace?.on_duty ? 'Assignment alerts are enabled here. Active responses share your location in the background when you allow it.' : 'Go on duty when youâ€™re ready to respond.'}</Text></View>
+      <View style={s.darkCard}>
+        <View style={s.row}><View style={{ flex: 1 }}><Text style={s.darkEyebrow}>YOUR SHIFT</Text><Text style={s.whiteTitle}>{workspace?.on_duty ? 'On duty' : 'Off duty'}</Text></View>
+          <Switch accessibilityLabel="On duty" value={workspace?.on_duty ?? false} disabled={busy || !workspace || (needsApproval && !workspace.on_duty)} onValueChange={value => void run(() => duty(value))} trackColor={{ false: theme.muted, true: '#66D2BE' }} thumbColor="#FFFFFF" />
+        </View>
+        <Text style={s.white}>{workspace?.on_duty ? 'Allow location access to support nearby dispatch and active responses.' : needsApproval ? 'Administrator approval is required before you can go on duty.' : 'Go on duty when you are ready to respond.'}</Text>
+        {needsApproval && <Button secondary label={workspace.verification_status === 'PENDING' ? 'Check verification status' : 'Open verification'} disabled={busy} onPress={() => setShowOnboarding(true)} />}
+      </View>
       <View style={s.stats}><View style={s.stat}><Text style={s.number}>{pending.length}</Text><Text style={s.muted}>Incoming</Text></View><View style={s.stat}><Text style={s.number}>{active.length}</Text><Text style={s.muted}>In progress</Text></View></View>
+      <Text accessibilityRole="header" style={s.title}>Your assignments</Text>
+      {!jobsLoaded ? <ActivityIndicator accessibilityLabel="Loading assignments" color={theme.primary} />
+        : jobs.length === 0 ? <View style={s.card}><Text style={s.title}>No active assignments</Text>
+          <Text style={s.muted}>{workspace?.on_duty ? 'New offers appear here automatically.' : needsApproval ? 'Complete verification to receive offers.' : 'Go on duty to receive offers.'}</Text>
+        </View> : [...pending, ...active].map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />)}
       {activeJob && trackingMessage && <View style={s.card}><Text style={s.label}>LOCATION SHARING</Text><Text style={s.muted}>{trackingMessage}</Text></View>}
       {pushMessage && <View style={s.card}><Text style={s.label}>ASSIGNMENT ALERTS</Text><Text style={s.muted}>{pushMessage}</Text>
         {Platform.OS === 'android' && <Button secondary label="Open Do Not Disturb access" onPress={() => {
@@ -583,21 +629,11 @@ function Marshal() {
             .catch(() => Alert.alert('Do Not Disturb', 'Open your phone settings and allow SecurePulse Marshal under Do Not Disturb access.'));
         }} />}
       </View>}
-      <Text style={s.title}>Your assignments</Text>
-      {jobs.length === 0 ? <View style={s.card}><Text style={s.emptyIcon}>â—Ž</Text><Text style={s.title}>{workspace?.on_duty ? 'Youâ€™re ready for the next call.' : 'Your next response starts here.'}</Text><Text style={s.muted}>{workspace?.on_duty ? 'No active assignments. New jobs appear here automatically while this screen is open.' : 'Switch on duty above when your shift begins.'}</Text></View> : [...pending, ...active].map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />)}
     </> : tab === 'history' ? <>
       <Text style={s.subtitle}>A record of your assigned responses.</Text>{history.length ? history.map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />) : <View style={s.card}><Text style={s.title}>No past responses yet</Text><Text style={s.muted}>Completed, declined, expired, and cancelled assignments appear here.</Text></View>}
       {moreHistory && <Button secondary label="Load older responses" disabled={busy} onPress={() => void run(async () => { const page = historyPage + 1; const result = await request(`marshal/assignments?history=true&page=${page}`); setHistory(current => [...current, ...result.items]); setHistoryPage(page); setMoreHistory(result.items.length === 20); })} />}
-    </> : <View style={s.card}><Text style={s.title}>My territory</Text><Text style={s.body}>Assigned coverage</Text>{workspace?.territory?.map(shop => <View key={shop.property_id} style={s.row}><Text style={s.body}>{shop.property_name}</Text><Text style={s.tag}>{shop.primary ? 'PRIMARY' : 'COVERAGE'}</Text></View>)}<Text style={s.muted}>Availability: {workspace?.on_duty && workspace.available ? 'On duty ? available' : workspace?.on_duty ? 'On duty ? unavailable' : 'Off duty'}</Text><Text style={s.muted}>Coverage and property authorization are managed by authorized administrators.</Text><LanguagePicker onChange={value => request('reporter/language', { language: value }, session?.access_token, 'PUT').then(() => undefined)} /><Button secondary label="Sign out" disabled={busy} onPress={() => void run(async () => {
-      let remoteFailed = false;
-      try { if (origin) await unregisterMarshalPush(origin, session.access_token); } catch { remoteFailed = true; }
-      try { if (workspace) await duty(false); } catch { remoteFailed = true; }
-      try { await request('auth/logout', {}); } catch { remoteFailed = true; }
-      finally { await clearSession(); }
-      if (remoteFailed) setError('Signed out on this phone. Connect to the server to confirm remote sign-out; your duty eligibility expires after five minutes without an update.');
-    })} /></View>}
-    <Text style={s.footer}>SecurePulse Â· Every response matters</Text>
-  </ScrollView><View style={s.nav}>{([['jobs', 'Jobs'], ['history', 'History'], ['account', 'Coverage']] as const).map(([id, label]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === id && !selected }} key={id} style={({ pressed }) => [s.navItem, tab === id && !selected && { backgroundColor: theme.primarySoft }, pressed && { opacity: .65 }]} onPress={() => { selectedRef.current = null; setSelected(null); setTab(id); setNote(''); }}><View style={{ height: 3, width: 20, borderRadius: 2, backgroundColor: tab === id && !selected ? theme.primary : 'transparent' }} /><Text style={[s.navLabel, tab === id && !selected && { color: theme.primary }]}>{label}</Text></Pressable>)}</View></View>;
+    </> : <View style={s.card}><Text style={s.title}>My territory</Text><Text style={s.body}>Assigned coverage</Text>{workspace?.territory?.map(shop => <View key={shop.property_id} style={s.row}><Text style={s.body}>{shop.property_name}</Text><Text style={s.tag}>{shop.primary ? 'PRIMARY' : 'COVERAGE'}</Text></View>)}<Text style={s.muted}>Availability: {workspace?.on_duty && workspace.available ? 'On duty · available' : workspace?.on_duty ? 'On duty · unavailable' : 'Off duty'}</Text><Text style={s.muted}>Coverage and property authorization are managed by authorized administrators.</Text>{workspace && <Button secondary label="Personal details and verification" disabled={busy} onPress={() => setShowOnboarding(true)} />}<LanguagePicker onChange={value => request('reporter/language', { language: value }, session?.access_token, 'PUT').then(() => undefined)} /><Button secondary label="Sign out" disabled={busy} onPress={() => void run(signOut)} /></View>}
+  </ScrollView><View style={s.nav}>{([['jobs', 'Jobs'], ['history', 'History'], ['account', 'Coverage']] as const).map(([id, label]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === id && !selected }} key={id} style={({ pressed }) => [s.navItem, tab === id && !selected && { backgroundColor: theme.primarySoft }, pressed && { opacity: .65 }]} onPress={() => { selectedRef.current = null; setSelected(null); setTab(id); setNote(''); }}><View style={{ height: 3, width: 20, borderRadius: 2, backgroundColor: tab === id && !selected ? theme.primary : 'transparent' }} /><Text style={[s.navLabel, tab === id && !selected && { color: theme.primary }]}>{label}</Text></Pressable>)}</View></>}</View>;
 }
 
 function JobCard({ job, disabled, open }: { job: Job; disabled: boolean; open: () => void }) {
@@ -608,7 +644,7 @@ function JobCard({ job, disabled, open }: { job: Job; disabled: boolean; open: (
     <Text style={s.body}>{job.property_name}</Text><Text style={s.muted}>{job.address || 'Address not supplied'}</Text>
     {job.severity && <Text style={[s.tag, { alignSelf: 'flex-start' }, urgent && { color: theme.danger, backgroundColor: theme.dangerSoft }]}>Priority: {readable(job.severity)}</Text>}
     {job.status === 'OFFERED' && <Text style={s.muted}>Offer expires {new Date(job.expires_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>}
-    <Button label={job.status === 'OFFERED' ? 'Review assignment â†’' : 'View response â†’'} secondary={job.status !== 'OFFERED'} disabled={disabled} onPress={open} />
+    <Button label={job.status === 'OFFERED' ? 'Review assignment →' : 'View response →'} secondary={job.status !== 'OFFERED'} disabled={disabled} onPress={open} />
   </View>;
 }
 
@@ -616,6 +652,7 @@ const s = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.background }, content: { padding: 20, gap: 20, paddingBottom: 28, width: '100%', maxWidth: 760, alignSelf: 'center' }, login: { padding: 24, paddingTop: 48, gap: 24, width: '100%', maxWidth: 760, alignSelf: 'center' }, center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 16 },
   row: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }, logo: { width: 58, height: 58, backgroundColor: theme.primary, borderRadius: 18, alignItems: 'center', justifyContent: 'center' }, logoText: { color: '#FFF', fontWeight: '900', fontSize: 24 }, eyebrow: { color: theme.muted, fontWeight: '800', fontSize: 12, letterSpacing: 1.8 }, hero: { fontSize: 38, lineHeight: 46, letterSpacing: -1.8, color: theme.text, fontWeight: '900' }, subtitle: { fontSize: 17, lineHeight: 25, color: theme.muted },
   gap: { gap: 8 }, card: { backgroundColor: '#FFF', borderRadius: 18, padding: 20, gap: 14, borderWidth: 1, borderColor: theme.border }, darkCard: { backgroundColor: theme.navy, borderRadius: 20, padding: 23, gap: 14 }, darkEyebrow: { color: '#A8DFD6', letterSpacing: 1.8, fontSize: 12, fontWeight: '800' }, whiteTitle: { fontSize: 25, lineHeight: 32, color: '#FFF', fontWeight: '800' }, white: { color: '#C3D2E4', lineHeight: 23, fontSize: 14 }, pill: { alignSelf: 'flex-start', color: theme.text, backgroundColor: theme.primarySoft, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, fontWeight: '700' }, title: { fontSize: 21, lineHeight: 29, fontWeight: '800', color: theme.text, flexShrink: 1, textTransform: 'none' }, body: { fontSize: 16, color: theme.text, lineHeight: 24 }, muted: { color: theme.muted, fontSize: 13, lineHeight: 21 }, label: { color: theme.text, fontSize: 12, fontWeight: '700', lineHeight: 19 }, input: { borderWidth: 1, borderColor: theme.inputBorder, backgroundColor: theme.surface, borderRadius: 13, padding: 16, fontSize: 16, color: theme.text, minHeight: 54 },
-  button: { backgroundColor: theme.primary, borderRadius: 14, paddingVertical: 17, paddingHorizontal: 18, alignItems: 'center', minHeight: 56 }, secondary: { backgroundColor: theme.primarySoft }, buttonText: { color: '#FFF', fontSize: 16, fontWeight: '800', textAlign: 'center' }, avatar: { backgroundColor: theme.primarySoft, padding: 12, borderRadius: 18 }, stats: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 }, stat: { flex: 1, minWidth: 130, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface, padding: 20, borderRadius: 19, gap: 5 }, number: { fontSize: 34, color: theme.text, fontWeight: '900' }, tag: { color: '#076B65', backgroundColor: theme.primarySoft, padding: 8, borderRadius: 8, fontWeight: '700', fontSize: 12 }, emptyIcon: { color: theme.primary, fontSize: 50 }, footer: { textAlign: 'center', color: theme.muted, fontSize: 12, paddingVertical: 12 }, error: { padding: 16, backgroundColor: theme.dangerSoft, borderRadius: 14 }, errorText: { color: theme.danger, lineHeight: 22 },
-  step: { flexDirection: 'row', gap: 14, alignItems: 'center' }, dot: { width: 32, height: 32, borderRadius: 16, backgroundColor: theme.border, alignItems: 'center', justifyContent: 'center' }, dotDone: { backgroundColor: '#A8DFD6' }, dotText: { color: theme.text, fontWeight: '800' }, stepText: { fontSize: 16, color: theme.text, fontWeight: '600' }, timeline: { borderLeftWidth: 2, borderLeftColor: theme.border, paddingLeft: 14, gap: 5, paddingBottom: 12 }, nav: { flexDirection: 'row', borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.surface, padding: 8, gap: 4 }, navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 52, padding: 6, borderRadius: 12 }, navIcon: { fontSize: 24, color: theme.muted }, navLabel: { fontSize: 12, fontWeight: '800', color: theme.muted },
+  multilineInput: { minHeight: 110, textAlignVertical: 'top' },
+  button: { backgroundColor: theme.primary, borderRadius: 14, paddingVertical: 17, paddingHorizontal: 18, alignItems: 'center', minHeight: 56 }, secondary: { backgroundColor: theme.primarySoft }, buttonText: { color: '#FFF', fontSize: 16, fontWeight: '800', textAlign: 'center' }, stats: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 }, stat: { flex: 1, minWidth: 130, borderWidth: 1, borderColor: theme.border, backgroundColor: theme.surface, padding: 20, borderRadius: 19, gap: 5 }, number: { fontSize: 34, color: theme.text, fontWeight: '900' }, tag: { color: '#076B65', backgroundColor: theme.primarySoft, padding: 8, borderRadius: 8, fontWeight: '700', fontSize: 12 }, error: { padding: 16, backgroundColor: theme.dangerSoft, borderRadius: 14 }, errorText: { color: theme.danger, lineHeight: 22 },
+  step: { flexDirection: 'row', gap: 14, alignItems: 'center' }, dot: { width: 32, height: 32, borderRadius: 16, backgroundColor: theme.border, alignItems: 'center', justifyContent: 'center' }, dotDone: { backgroundColor: '#A8DFD6' }, dotText: { color: theme.text, fontWeight: '800' }, stepText: { fontSize: 16, color: theme.text, fontWeight: '600' }, timeline: { borderLeftWidth: 2, borderLeftColor: theme.border, paddingLeft: 14, gap: 5, paddingBottom: 12 }, nav: { flexDirection: 'row', borderTopWidth: 1, borderColor: theme.border, backgroundColor: theme.surface, padding: 8, gap: 4 }, navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 6, minHeight: 52, padding: 6, borderRadius: 12 }, navLabel: { fontSize: 12, fontWeight: '800', color: theme.muted },
 });
