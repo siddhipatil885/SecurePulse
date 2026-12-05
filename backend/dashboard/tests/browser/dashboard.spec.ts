@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 
 const password = 'Dashboard-test-pass123';
-test.beforeEach(async ({ request }) => {
-  const response = await request.post('http://127.0.0.1:18081/__test/reset');
+test.beforeEach(async ({ request }, testInfo) => {
+  const response = await request.post(`${testInfo.config.metadata.testApiUrl ?? 'http://127.0.0.1:18081'}/__test/reset`);
   expect(response.ok()).toBeTruthy();
   expect((await response.json()).mode).toBe('isolated-browser-test');
 });
@@ -29,13 +29,17 @@ test('registration validates passwords, collects property details and persists a
   await page.getByRole('button', { name: 'Continue to property details' }).click();
   await page.getByLabel('Property name', { exact: true }).fill('New test residence');
   await page.getByLabel('Property address', { exact: true }).fill('44 Example Road');
+  const registered = page.waitForResponse(response => response.url().endsWith('/dashboard/auth/register') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  // Inspect the emitted policy: browser automation ports can normalize cookie
+  // metadata differently, while Set-Cookie is the actual server contract.
+  const registrationHeaders = await (await registered).allHeaders();
+  expect(registrationHeaders['set-cookie']).toMatch(/;\s*SameSite=strict/i);
   await expect(page.getByRole('heading', { name: 'New test residence', exact: true })).toBeVisible();
   await expect(page.getByText('No cameras are configured.')).toBeVisible();
   const cookies = await context.cookies();
   const cookie = cookies.find(item => item.name === 'securepulse_dashboard');
   expect(cookie?.httpOnly).toBe(true);
-  expect(cookie?.sameSite).toBe('Strict');
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'New test residence', exact: true })).toBeVisible();
@@ -43,6 +47,17 @@ test('registration validates passwords, collects property details and persists a
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+});
+
+test('cross-origin cookie mutations are rejected and preserve the signed-in session', async ({ page }) => {
+  await signIn(page);
+  const rejected = await page.request.post('/api/v1/dashboard/auth/logout', {
+    headers: { Origin: 'https://untrusted.example', 'X-Dashboard-Request': '1' },
+  });
+  expect(rejected.status()).toBe(403);
+  expect((await page.request.get('/api/v1/dashboard/auth/session')).status()).toBe(200);
+  await page.reload();
+  await expect(page.getByLabel('Select property')).toBeVisible();
 });
 
 test('property switching replaces cameras, incidents and details; delayed responses cannot restore previous property data', async ({ page }) => {

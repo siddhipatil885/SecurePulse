@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 
 from app.core.auth import Principal, get_websocket_principal
 from app.core.dependencies import get_event_publisher
+from app.core.exceptions import ApplicationError
 from app.database.database import get_session_factory
 from app.api.dispatch import can_view_assignment_location
 from app.realtime.publisher import InMemoryEventPublisher
@@ -20,7 +21,8 @@ async def event_stream(
 ) -> None:
     """Stream committed security events to a connected dashboard client."""
 
-    await websocket.accept()
+    protocol = "bearer" if websocket.headers.get("sec-websocket-protocol", "").split(",")[0].strip() == "bearer" else None
+    await websocket.accept(subprotocol=protocol)
     publisher = get_event_publisher()
     async def authorize_location(property_id, assignment_id):
         async with get_session_factory()() as session:
@@ -28,7 +30,15 @@ async def event_stream(
     queue = await publisher.subscribe(principal.property_ids, location_access=authorize_location)
     try:
         while True:
-            message = await queue.get()
+            try:
+                message = await asyncio.wait_for(queue.get(), timeout=20)
+            except asyncio.TimeoutError:
+                message = {"type": "heartbeat"}
+            try:
+                await get_websocket_principal(websocket)
+            except ApplicationError:
+                await websocket.close(code=1008)
+                break
             if message.get('type') == 'marshal_location' and not await authorize_location(message['property_id'], message['data']['assignment_id']):
                 continue
             await websocket.send_json(message)

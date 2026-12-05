@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.exceptions import ApplicationError
@@ -17,6 +17,7 @@ from app.models import (
     AssignmentEvent,
     Camera,
     MarshalAvailability,
+    MarshalPropertyCapability,
     MarshalProfile,
     NotificationAttempt,
     NotificationOutbox,
@@ -151,6 +152,16 @@ async def factory():
     await engine.dispose()
 
 
+async def complete_investigation(service, offer_id, version):
+    await service.marshal_progress(offer_id=offer_id, user_id=1, status="INVESTIGATING",
+        expected_version=version, actor_subject="marshal:1")
+    pending = await service.marshal_progress(offer_id=offer_id, user_id=1, status="PENDING_REVIEW",
+        expected_version=version + 1, actor_subject="marshal:1", review_summary="Investigation completed; no remaining threat.")
+    assert pending.status == "PENDING_REVIEW"
+    return await service.supervisor_review(offer_id=offer_id, expected_version=pending.version,
+        approved=True, reason="Reviewed response and evidence", actor_subject="dispatcher:1")
+
+
 @pytest.mark.asyncio
 async def test_offer_history_and_outbox_are_created_together(factory):
     async with factory() as session:
@@ -186,6 +197,236 @@ async def test_offer_can_target_reporter_incident(factory):
 
         assert offer.reporter_incident_id == 1
         assert offer.security_event_id is None
+
+
+@pytest.mark.asyncio
+async def test_reporter_decline_automatically_reassigns_and_audits_history(factory):
+    async with factory() as session:
+        incident = await session.get(ReporterIncident, 1)
+        incident.incident_type = "SOS"
+        first = await DispatchService(session).dispatch_next_reporter(
+            reporter_incident_id=1, property_id=1, expires_in_seconds=60,
+            actor_subject="reporter:3", correlation_id="sos-first-offer")
+        await session.commit()
+        assert first is not None and first.marshal_profile_id == 1
+
+        declined = await DispatchService(session).respond(
+            offer_id=first.id, user_id=1, accept=False, expected_version=1,
+            actor_subject="marshal:1")
+        next_offer = await session.scalar(select(Assignment).where(
+            Assignment.reporter_incident_id == 1, Assignment.status == "OFFERED"))
+        transitions = (await session.scalars(select(AssignmentEvent).where(
+            AssignmentEvent.assignment_id == first.id).order_by(AssignmentEvent.id))).all()
+        await session.commit()
+
+        assert declined.status == "DECLINED"
+        assert next_offer is not None and next_offer.marshal_profile_id == 2
+        assert [row.new_status for row in transitions] == ["OFFERED", "DECLINED"]
+        assert await session.scalar(select(func.count(NotificationOutbox.id)).where(
+            NotificationOutbox.kind == "ASSIGNMENT_OFFERED",
+            NotificationOutbox.destination == "marshal:2")) == 1
+
+
+@pytest.mark.asyncio
+async def test_reporter_offer_timeout_reassigns_and_duplicate_timeout_is_safe(factory):
+    async with factory() as session:
+        incident = await session.get(ReporterIncident, 1)
+        incident.incident_type = "SOS"
+        first = await DispatchService(session).dispatch_next_reporter(
+            reporter_incident_id=1, property_id=1, expires_in_seconds=60,
+            actor_subject="reporter:3", correlation_id="sos-timeout-first")
+        first.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await session.commit()
+
+        expired = await DispatchService(session).expire(offer_id=first.id,
+            actor_subject="worker:timeout")
+        next_offer = await session.scalar(select(Assignment).where(
+            Assignment.reporter_incident_id == 1, Assignment.status == "OFFERED"))
+        await session.commit()
+        assert expired.status == "EXPIRED"
+        assert next_offer is not None and next_offer.marshal_profile_id == 2
+
+        with pytest.raises(ApplicationError) as error:
+            await DispatchService(session).expire(offer_id=first.id,
+                actor_subject="worker:timeout")
+        assert error.value.code == "OFFER_CONFLICT"
+        assert await session.scalar(select(func.count(Assignment.id)).where(
+            Assignment.reporter_incident_id == 1, Assignment.status == "OFFERED")) == 1
+
+
+@pytest.mark.asyncio
+async def test_reporter_reassignment_exhaustion_escalates_without_loop(factory):
+    async with factory() as session:
+        incident = await session.get(ReporterIncident, 1)
+        incident.incident_type = "SOS"
+        first = await DispatchService(session).dispatch_next_reporter(
+            reporter_incident_id=1, property_id=1, expires_in_seconds=60,
+            actor_subject="reporter:3", correlation_id="sos-exhaust-first")
+        await DispatchService(session).respond(offer_id=first.id, user_id=1,
+            accept=False, expected_version=1, actor_subject="marshal:1")
+        second = await session.scalar(select(Assignment).where(
+            Assignment.reporter_incident_id == 1, Assignment.status == "OFFERED"))
+        assert second is not None and second.marshal_profile_id == 2
+        await DispatchService(session).respond(offer_id=second.id, user_id=2,
+            accept=False, expected_version=1, actor_subject="marshal:2")
+        escalation = await session.scalar(select(NotificationOutbox).where(
+            NotificationOutbox.kind == "DISPATCH_ESCALATION_REQUIRED",
+            NotificationOutbox.payload["reporter_incident_id"].as_integer() == 1))
+        active = await session.scalar(select(Assignment.id).where(
+            Assignment.reporter_incident_id == 1,
+            Assignment.status.in_(["OFFERED", "ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW"])))
+        await session.commit()
+        assert escalation is not None
+        assert active is None
+
+
+@pytest.mark.asyncio
+async def test_reporter_decline_escalates_when_other_responder_is_unavailable(factory):
+    async with factory() as session:
+        incident = await session.get(ReporterIncident, 1)
+        incident.incident_type = "SOS"
+        second_availability = await session.get(MarshalAvailability, 2)
+        second_availability.on_duty = False
+        first = await DispatchService(session).dispatch_next_reporter(
+            reporter_incident_id=1, property_id=1, expires_in_seconds=60,
+            actor_subject="reporter:3", correlation_id="sos-no-eligible")
+        await session.commit()
+
+        await DispatchService(session).respond(offer_id=first.id, user_id=1,
+            accept=False, expected_version=1, actor_subject="marshal:1")
+        escalation = await session.scalar(select(NotificationOutbox).where(
+            NotificationOutbox.kind == "DISPATCH_ESCALATION_REQUIRED",
+            NotificationOutbox.payload["reporter_incident_id"].as_integer() == 1))
+        assert escalation is not None
+
+
+@pytest.mark.asyncio
+async def test_reporter_timeout_worker_reassigns_once(factory):
+    async with factory() as session:
+        incident = await session.get(ReporterIncident, 1)
+        incident.incident_type = "SOS"
+        offer = await DispatchService(session).dispatch_next_reporter(
+            reporter_incident_id=1, property_id=1, expires_in_seconds=60,
+            actor_subject="reporter:3", correlation_id="sos-worker-timeout")
+        offer.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        await session.commit()
+
+    assert await TimeoutEscalator(factory).run_once() == 1
+    assert await TimeoutEscalator(factory).run_once() == 0
+    async with factory() as session:
+        active = (await session.scalars(select(Assignment).where(
+            Assignment.reporter_incident_id == 1,
+            Assignment.status.in_(["OFFERED", "ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW"])))).all()
+        assert len(active) == 1 and active[0].marshal_profile_id == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_reassignment_transaction_does_not_commit_decline(factory):
+    async with factory() as session:
+        incident = await session.get(ReporterIncident, 1)
+        incident.incident_type = "SOS"
+        first = await DispatchService(session).dispatch_next_reporter(
+            reporter_incident_id=1, property_id=1, expires_in_seconds=60,
+            actor_subject="reporter:3", correlation_id="sos-rollback-first")
+        await session.commit()
+        await session.execute(text("""CREATE TRIGGER reject_second_marshal_offer
+            BEFORE INSERT ON notification_outbox WHEN NEW.destination = 'marshal:2'
+            BEGIN SELECT RAISE(ABORT, 'simulated notification intent failure'); END"""))
+        await session.commit()
+
+        with pytest.raises(ApplicationError) as error:
+            await DispatchService(session).respond(offer_id=first.id, user_id=1,
+                accept=False, expected_version=1, actor_subject="marshal:1")
+        assert error.value.code == "DISPATCH_CONFLICT"
+        await session.rollback()
+        persisted = await session.get(Assignment, first.id)
+        active = await session.scalar(select(Assignment.id).where(
+            Assignment.reporter_incident_id == 1,
+            Assignment.status.in_(["OFFERED", "ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW"])))
+        await session.commit()
+        assert persisted.status == "OFFERED"
+        assert active == first.id
+
+
+@pytest.mark.asyncio
+async def test_shared_fleet_requires_target_membership_and_certified_capability(factory):
+    async with factory() as session:
+        session.add(Property(id=2, slug="shared-property", name="Shared Property"))
+        session.add(User(id=3, subject="owner:shared", email="owner@shared.example.test"))
+        session.add_all([
+            PropertyMembership(user_id=1, property_id=2, role="marshal"),
+            PropertyMembership(user_id=3, property_id=2, role="owner"),
+            ReporterIncident(id=2, reporter_user_id=3, property_id=2, incident_type="MEDICAL_EMERGENCY",
+                address="2 Shared Street", latitude=18.52, longitude=73.85, status="RECEIVED",
+                idempotency_key="shared-incident-2"),
+        ])
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_fleet_ranking_skips_unavailable_and_prefers_fresh_travel_estimate(factory):
+    async with factory() as session:
+        now = datetime.now(timezone.utc)
+        incident = await session.get(ReporterIncident, 1)
+        incident.latitude, incident.longitude = 18.5204, 73.8567
+        near = await session.get(MarshalAvailability, 1)
+        far = await session.get(MarshalAvailability, 2)
+        near.latitude, near.longitude = 18.5205, 73.8568
+        near.location_updated_at = now
+        near.location_speed_mps = 5
+        far.latitude, far.longitude = 18.60, 73.90
+        far.location_updated_at = now - timedelta(minutes=10)
+        await session.commit()
+
+        repository = DispatchService(session).repository
+        eligible = await repository.eligible_marshals(1, now - timedelta(minutes=5),
+            destination=(incident.latitude, incident.longitude))
+        assert [profile.id for profile in eligible] == [1, 2]
+
+        near.available = False
+        await session.commit()
+        eligible = await repository.eligible_marshals(1, datetime.now(timezone.utc) - timedelta(minutes=5),
+            destination=(incident.latitude, incident.longitude))
+        assert [profile.id for profile in eligible] == [2]
+
+
+@pytest.mark.asyncio
+async def test_offer_acceptance_rechecks_marshal_availability(factory):
+    async with factory() as session:
+        offer = await DispatchService(session).create_offer(incident_id=1, property_id=1,
+            marshal_profile_id=1, expires_in_seconds=60, idempotency_key="unavailable-offer",
+            actor_subject="dispatcher:1")
+        await session.commit()
+        availability = await session.get(MarshalAvailability, 1)
+        availability.available = False
+        await session.commit()
+
+        with pytest.raises(ApplicationError) as unavailable:
+            await DispatchService(session).respond(offer_id=offer.id, user_id=1, accept=True,
+                expected_version=offer.version, actor_subject="marshal:1")
+        assert unavailable.value.code == "MARSHAL_UNAVAILABLE"
+        assert offer.status == "OFFERED"
+
+        service = DispatchService(session)
+        with pytest.raises(ApplicationError) as missing:
+            await service.create_offer(reporter_incident_id=2, property_id=2, marshal_profile_id=1,
+                expires_in_seconds=60, idempotency_key="shared-cap-key", actor_subject="dispatcher:2",
+                required_capabilities={"MEDICAL"})
+        assert missing.value.code == "MARSHAL_CAPABILITY_MISMATCH"
+
+        session.add(MarshalPropertyCapability(marshal_profile_id=1, property_id=2,
+            capability="MEDICAL", assigned_by="dispatcher:2"))
+        await session.flush()
+        eligible = await DispatchService(session).repository.eligible_marshals(
+            2, datetime.now(timezone.utc) - timedelta(minutes=5), required_capabilities={"MEDICAL"})
+        assert [profile.id for profile in eligible] == [1]
+
+        offer = await service.create_offer(reporter_incident_id=2, property_id=2, marshal_profile_id=1,
+            expires_in_seconds=60, idempotency_key="shared-cap-key", actor_subject="dispatcher:2",
+            required_capabilities={"MEDICAL"})
+        assert offer.property_id == 2
+        assert offer.required_capabilities == ["MEDICAL"]
+        await session.commit()
 
 
 @pytest.mark.asyncio
@@ -349,28 +590,7 @@ async def test_marshal_progress_and_completion_resolve_incident(factory):
             expected_version=3,
             actor_subject="marshal:1",
         )
-        await service.marshal_progress(
-            offer_id=offer.id,
-            user_id=1,
-            status="INVESTIGATING",
-            expected_version=4,
-            actor_subject="marshal:1",
-        )
-        await service.marshal_progress(
-            offer_id=offer.id,
-            user_id=1,
-            status="PENDING_REVIEW",
-            expected_version=5,
-            actor_subject="marshal:1",
-            review_summary="Investigation completed; no ongoing threat found.",
-        )
-        completed = await service.supervisor_review(
-            offer_id=offer.id,
-            expected_version=6,
-            approved=True,
-            reason="Supervisor accepted the investigation findings.",
-            actor_subject="dispatcher:1",
-        )
+        completed = await complete_investigation(service, offer.id, 4)
         await session.commit()
 
         incident = await session.get(SecurityEvent, 1)
@@ -755,28 +975,7 @@ async def test_detection_to_resolution_drill_with_fake_notification_provider(
             expected_version=3,
             actor_subject="marshal:1",
         )
-        await service.marshal_progress(
-            offer_id=offer.id,
-            user_id=1,
-            status="INVESTIGATING",
-            expected_version=4,
-            actor_subject="marshal:1",
-        )
-        await service.marshal_progress(
-            offer_id=offer.id,
-            user_id=1,
-            status="PENDING_REVIEW",
-            expected_version=5,
-            actor_subject="marshal:1",
-            review_summary="Investigation completed; no ongoing threat found.",
-        )
-        await service.supervisor_review(
-            offer_id=offer.id,
-            expected_version=6,
-            approved=True,
-            reason="Supervisor accepted the investigation findings.",
-            actor_subject="dispatcher:1",
-        )
+        await complete_investigation(service, offer.id, 4)
         await session.commit()
 
     fake_provider = RecordingFakeProvider()

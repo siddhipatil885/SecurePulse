@@ -1,10 +1,11 @@
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { Pressable, StyleSheet } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 
 interface PrimaryButtonProps {
   label: string;
   onPress: () => void;
   disabled?: boolean;
-  variant?: 'primary' | 'secondary';
+  variant?: 'primary' | 'secondary' | 'danger';
 }
 
 export function PrimaryButton({ label, onPress, disabled = false, variant = 'primary' }: PrimaryButtonProps) {
@@ -16,6 +17,7 @@ export function PrimaryButton({ label, onPress, disabled = false, variant = 'pri
       style={({ pressed }) => [
         styles.button,
         variant === 'secondary' && styles.secondary,
+        variant === 'danger' && styles.danger,
         pressed && styles.pressed,
         disabled && styles.disabled,
       ]}
@@ -31,5 +33,6 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.5 },
   label: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
   secondary: { backgroundColor: '#ffffff', borderColor: '#0f766e', borderWidth: 1 },
+  danger: { backgroundColor: '#a61b1b', minHeight: 58, justifyContent: 'center', borderWidth: 2, borderColor: '#7f1d1d' },
   secondaryLabel: { color: '#0f766e' },
 });

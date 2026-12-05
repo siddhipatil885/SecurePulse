@@ -94,6 +94,17 @@ def test_production_requires_authentication_and_database() -> None:
         Settings(app_env="production", auth_enabled=True, jwt_secret=SECRET, database_url="")
 
 
+def test_staging_requires_production_safety_settings_and_allows_explicit_expo() -> None:
+    settings = Settings(_env_file=None, app_env="staging", auth_enabled=True,
+        jwt_secret=SECRET, database_url="postgresql://staging.invalid/securepulse",
+        cors_origins="https://staging.securepulse.example",
+        dispatch_notification_provider="expo", expo_push_access_token="staging-token")
+    assert settings.app_env == "staging"
+    assert settings.dispatch_notification_provider == "expo"
+    with pytest.raises(ValidationError, match="staging and production"):
+        Settings(_env_file=None, app_env="staging", auth_enabled=False)
+
+
 def test_cors_origins_are_normalized_and_production_rejects_wildcard() -> None:
     settings = Settings(cors_origins="http://localhost:5173/, https://example.test ")
     assert settings.parsed_cors_origins == ["http://localhost:5173", "https://example.test"]

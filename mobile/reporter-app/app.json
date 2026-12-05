@@ -6,20 +6,34 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "scheme": "securepulse-reporter",
+    "icon": "./assets/icon.png",
     "ios": {
+      "bundleIdentifier": "com.securepulse.reporter",
+      "buildNumber": "1",
       "supportsTablet": true,
       "infoPlist": {
         "NSLocalNetworkUsageDescription": "Connect to your SecurePulse server on the local network."
       }
     },
     "android": {
+      "package": "com.securepulse.reporter",
+      "versionCode": 1,
       "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0f172a"
       }
     },
     "plugins": [
       "expo-router",
+      ["expo-splash-screen", {
+        "image": "./assets/splash.png",
+        "imageWidth": 240,
+        "resizeMode": "contain",
+        "backgroundColor": "#0f172a"
+      }],
       "expo-secure-store",
+      "expo-status-bar",
+      "expo-video",
       ["expo-location", {
         "locationWhenInUsePermission": "Attach your current location to an incident report when you choose.",
         "locationAlwaysPermission": false,

@@ -26,7 +26,7 @@ jest.mock('../src/auth/AuthProvider', () => ({
     notificationPreferences: jest.fn(), updateNotificationPreference: jest.fn(), testNotification: jest.fn(), notificationTestStatus: jest.fn(),
     liveCamera: jest.fn(), cameras: jest.fn(), events: jest.fn(), summary: jest.fn(), event: jest.fn(), reviewEvent: jest.fn(),
     incidents: jest.fn(), incident: jest.fn(), reporterEvidenceAccess: jest.fn(),
-    assignment: jest.fn(), eligibleMarshals: jest.fn(), assignMarshal: jest.fn(), assignMarshals: jest.fn() },
+    assignment: jest.fn(), assignmentLocationHistory: jest.fn(), eligibleMarshals: jest.fn(), assignMarshal: jest.fn(), assignMarshals: jest.fn() },
 }));
 jest.mock('../src/config', () => ({ serverUrl: 'https://camera-host.example.test' }));
 jest.mock('../src/notifications', () => ({ registerPush: jest.fn() }));
@@ -34,12 +34,12 @@ jest.mock('expo-router', () => ({ router: { push: jest.fn(), replace: jest.fn() 
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => mockFocused }));
 jest.mock('expo-location', () => ({ requestForegroundPermissionsAsync: jest.fn(), getCurrentPositionAsync: jest.fn(), Accuracy: { Balanced: 3 } }));
 jest.mock('expo-image-picker', () => ({ launchImageLibraryAsync: jest.fn() }));
-jest.mock('react-native-maps', () => ({
-  __esModule: true,
-  default: require('react-native').View,
-  Marker: require('react-native').View,
-  Polyline: require('react-native').View,
-}));
+jest.mock('react-native-maps', () => {
+  const React = require('react');
+  const { View } = require('react-native');
+  const MapView = ({ children, ...props }: any) => React.createElement(View, props, children);
+  return { __esModule: true, default: MapView, Marker: MapView, Polyline: MapView };
+});
 jest.mock('expo-video', () => ({
   useVideoPlayer: () => ({ addListener: () => ({ remove: jest.fn() }) }),
   VideoView: ({ accessibilityLabel }: any) => require('react').createElement(require('react-native').View, { accessibilityLabel }),
@@ -52,6 +52,7 @@ beforeEach(() => {
   jest.clearAllMocks(); mockFocused = true; mockParams = {};
   Object.values(api).forEach(method => (method as jest.Mock).mockReset());
   jest.mocked(api.assignment).mockResolvedValue(null);
+  jest.mocked(api.assignmentLocationHistory).mockResolvedValue({ assignment_id: 8, retention_hours: 24, items: [] });
   jest.mocked(api.eligibleMarshals).mockResolvedValue([]);
   client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity }, mutations: { retry: false } } });
   mockAuth = { propertyId: 1, online: true, selectProperty: jest.fn(), state: { profile: { id: 1, name: 'Test owner', email: 'owner@example.test', properties: [
@@ -89,6 +90,17 @@ it('does not expose assignment controls to a reporter', async () => {
   const view = await render(wrap(<AssignMarshal propertyId={1} source="reporter" incidentId={9} status="RECEIVED" />));
   expect(view.queryByText('Assign marshal')).toBeNull();
   expect(api.assignment).not.toHaveBeenCalled();
+});
+
+it.each([{ speed_mps: 4, movement: 'Reported as moving' }, { speed_mps: 0, movement: 'Reported as stationary' }])('shows fresh location movement state: $movement', async ({ speed_mps, movement }) => {
+  jest.mocked(api.assignment).mockResolvedValue({ id: 8, marshal_profile_id: 4, status: 'EN_ROUTE', version: 2,
+    expires_at: new Date(Date.now() + 60000).toISOString(), responder_location: {
+      latitude: 18, longitude: 73, accuracy_m: 7, heading: null, speed_mps,
+      updated_at: new Date().toISOString(), distance_m: 800, eta_seconds: 100, eta_source: 'urban_fallback',
+    } } as any);
+  const view = await render(wrap(<AssignMarshal propertyId={1} source="reporter" incidentId={9} status="RECEIVED" destinationLatitude={18.01} destinationLongitude={73.01} />));
+  await waitFor(() => expect(view.getByText(new RegExp(movement))).toBeTruthy());
+  expect(view.getByText(/accuracy ±7 m/)).toBeTruthy();
 });
 
 it('saves the profile, selects an allowed property, validates password confirmation and signs out', async () => {

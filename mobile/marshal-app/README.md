@@ -3,6 +3,10 @@
 Separate native Expo SDK 58 app for provisioned QRT marshals. The owner app stays
 in `../reporter-app`; owner accounts cannot use this marshal workspace.
 
+For EAS development, preview and store-build profiles, environment setup,
+credentials and exact Android/iOS build commands, see the
+[standalone build runbook](../../docs/runbooks/standalone-mobile-builds.md).
+
 Before duty, marshals complete the three-step identity, photo and emergency
 contact form and wait for administrator approval. See
 [private onboarding and review](../../docs/runbooks/marshal-onboarding.md).
@@ -80,8 +84,10 @@ short-lived authenticated grants. Supervisors review the investigation and
 either close the incident or return it to the marshal.
 Navigation opens an external maps app using the supplied coordinates or property
 address. During active assignments, the app requests foreground and background
-location access and requests a point about every 15 seconds or after 20 metres
-of movement. Android displays its required foreground-service notification. Owners
+location access and requests high-accuracy points every five seconds, including
+while stationary (zero distance threshold). This is a request to the OS, not a
+guaranteed delivery interval; battery policy, signal, suspension and connectivity
+can delay updates. Stale batches older than 30 seconds are discarded. Android displays its required foreground-service notification. Owners
 and dispatchers see the current point, recent route, and incident directions in
 the owner app. The API exposes up to 24 hours of assignment-scoped GPS history.
 If background permission is declined, location updates continue only while the

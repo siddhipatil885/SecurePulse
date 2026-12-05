@@ -39,7 +39,8 @@ class ExpoPushWorker:
 
     async def recipients(self, session, row):
         payload = row.payload or {}
-        dispatch = row.kind.startswith(('ASSIGNMENT_', 'DISPATCH_'))
+        dispatch = (row.kind.startswith(('ASSIGNMENT_', 'DISPATCH_'))
+                    or (row.destination or '').endswith(':dispatchers'))
         category = 'DISPATCH_UPDATES' if dispatch else 'INCIDENT_UPDATES' if payload.get('reporter_incident_id') else 'SECURITY_ALERTS'
         if row.kind == 'PUSH_SELF_TEST' and payload.get('category') in ('SECURITY_ALERTS', 'INCIDENT_UPDATES', 'DISPATCH_UPDATES'):
             category = payload['category']
@@ -80,7 +81,7 @@ class ExpoPushWorker:
     async def run_once(self, limit=25):
         async with self.factory() as session, session.begin():
             rows = await OutboxRepository(session).claim_batch('expo-push', datetime.now(timezone.utc), limit,
-                exclude_destination_prefixes=('sms:', 'voice:', 'whatsapp:', 'emergency:'))
+                exclude_destination_prefixes=('sms:', 'voice:', 'whatsapp:', 'emergency:', 'webhook:'))
             ids = [row.id for row in rows]
         for row_id in ids:
             try:
@@ -96,6 +97,7 @@ class ExpoPushWorker:
             if not row or row.status != 'PROCESSING':
                 return
             devices, category = await self.recipients(session, row)
+            destination = row.destination or ''
             if row.kind == 'INCIDENT_OPENED' and row.security_event_id:
                 event = await session.get(SecurityEvent, row.security_event_id)
                 if event and (event.event_type == 'DETECTION' or event.severity == 'INFO'):
@@ -109,6 +111,8 @@ class ExpoPushWorker:
                 .order_by(NotificationAttempt.attempt_number.desc()).limit(1))
             state = deepcopy((previous.response_metadata or {}).get('devices', {})) if previous else {}
             device_map = {str(d.id): d for d in devices}
+            languages = dict((await session.execute(select(User.id, User.preferred_language).where(
+                User.id.in_({device.user_id for device in devices})))).all())
             state = {key: value for key, value in state.items() if key in device_map}
             for key, device in device_map.items():
                 fingerprint = hashlib.sha256(device.push_token.encode()).hexdigest()
@@ -150,18 +154,34 @@ class ExpoPushWorker:
                     kind = 'reporter_incident' if report_id else 'camera_event' if event_id else 'home'
                     is_assignment_offer = row.kind == 'ASSIGNMENT_OFFERED' and destination.startswith('marshal:')
                     assignment_id = payload.get('assignment_id') if is_assignment_offer else None
-                    messages = [{
-                        'to': device_map[key].push_token,
-                        'title': 'New SecurePulse response' if is_assignment_offer else 'SecurePulse update',
-                        'body': (f'Assignment #{assignment_id} needs your response. Open SecurePulse now.'
-                                 if assignment_id else 'A security or response record has an update. Open the app to review it.'),
-                        'sound': 'assignment-alarm.wav' if is_assignment_offer else 'default',
-                        'channelId': 'dispatch-alerts' if is_assignment_offer else 'security-updates',
-                        'priority': 'high' if is_assignment_offer else 'default',
-                        'data': {'kind': kind, 'id': report_id or event_id, 'assignment_id': assignment_id,
-                                 'property_id': row.property_id, 'user_id': device_map[key].user_id,
-                                 'category': category},
-                    } for key in pending]
+                    notification_type = self.notification_type(row.kind, payload)
+                    urgent = notification_type in {'emergency_sos', 'escalation', 'marshal_assignment'}
+                    property_row = await session.get(Property, row.property_id)
+                    property_name = property_row.name if property_row else 'your property'
+                    incident = await session.get(ReporterIncident, report_id) if report_id else None
+                    if incident and incident.incident_type == 'SOS':
+                        urgent = True
+                        notification_type = 'emergency_sos'
+                    messages = []
+                    for key in pending:
+                        device = device_map[key]
+                        title, body = self.copy_for(notification_type, property_name, assignment_id,
+                            languages.get(device.user_id, 'en'))
+                        messages.append({
+                            'to': device.push_token,
+                            'title': title,
+                            'body': body,
+                            'sound': 'assignment-alarm.wav' if is_assignment_offer else 'default',
+                            'channelId': 'dispatch-alerts' if is_assignment_offer else 'emergency-alerts' if urgent else 'security-updates',
+                            'priority': 'high' if urgent else 'default',
+                            'data': {'kind': kind, 'id': report_id or event_id, 'assignment_id': assignment_id,
+                                     'property_id': row.property_id, 'user_id': device.user_id,
+                                     'category': category, 'notification_type': notification_type,
+                                     'notification_id': row.id, 'property_name': property_name,
+                                     'route': (f'/marshal/assignments/{assignment_id}' if assignment_id else
+                                               f'/incidents/{report_id}' if report_id else
+                                               f'/alerts/{event_id}' if event_id else '/')},
+                        })
                     for offset in range(0, len(messages), 100):
                         batch = messages[offset:offset + 100]
                         results = await self.api('send', batch)
@@ -195,6 +215,12 @@ class ExpoPushWorker:
             if previous:
                 previous.response_metadata = {'devices': state}
             statuses = {value['status'] for value in state.values()}
+            if statuses & {'disabled', 'permanent'} and previous is None:
+                errors = [value.get('error_code') for value in state.values() if value.get('status') in {'disabled', 'permanent'}]
+                previous = NotificationAttempt(outbox_id=row.id, attempt_number=1, provider='expo',
+                    status='FAILED', error_code=next((code for code in errors if code), 'INVALID_PUSH_TOKEN'),
+                    attempted_at=now, response_metadata={'devices': state})
+                session.add(previous)
             if statuses & {'ticket', 'retry'}:
                 row.status = 'PENDING'
                 row.available_at = now + timedelta(seconds=60 if 'ticket' in statuses else min(5 * 2 ** (previous.attempt_number if previous else 0), 300))
@@ -209,6 +235,8 @@ class ExpoPushWorker:
                     previous.status = 'DELIVERED'
             else:
                 row.status = 'SKIPPED'
+                if previous and statuses & {'disabled', 'permanent'}:
+                    previous.status = 'FAILED'
 
     @staticmethod
     def failed_device(device, state, result):
@@ -221,3 +249,84 @@ class ExpoPushWorker:
             state['status'] = 'permanent'
         else:
             state['status'] = 'retry'
+
+    @staticmethod
+    def notification_type(kind, payload):
+        """Map existing outbox event names to stable, client-safe notification types."""
+        if kind == 'SOS_RECEIVED':
+            return 'emergency_sos'
+        if kind == 'ASSIGNMENT_OFFERED':
+            return 'marshal_assignment'
+        if kind == 'DISPATCH_ESCALATION_REQUIRED' or kind.startswith('DISPATCH_NO_'):
+            return 'escalation'
+        if kind == 'ASSIGNMENT_ACCEPTED':
+            return 'assignment_accepted'
+        if kind in {'ASSIGNMENT_DECLINED', 'ASSIGNMENT_REJECTED'}:
+            return 'assignment_rejected'
+        if kind == 'ASSIGNMENT_EN_ROUTE':
+            return 'marshal_en_route'
+        if kind in {'ASSIGNMENT_ON_SCENE', 'ASSIGNMENT_ARRIVED'}:
+            return 'marshal_arrived'
+        if kind in {'REPORTER_EVIDENCE_SUBMITTED', 'MARSHAL_EVIDENCE_SUBMITTED'}:
+            return 'evidence_submitted'
+        if kind in {'SUPERVISOR_DECISION', 'ASSIGNMENT_PENDING_REVIEW', 'ASSIGNMENT_RETURNED'}:
+            return 'supervisor_decision'
+        if kind == 'CASE_STATUS_CHANGED' and str(payload.get('status', '')).upper() in {'CLOSED', 'RESOLVED', 'COMPLETED'}:
+            return 'incident_closed'
+        if kind in {'ASSIGNMENT_COMPLETED', 'INCIDENT_CLOSED'}:
+            return 'incident_closed'
+        if kind in {'CASE_STATUS_CHANGED', 'INCIDENT_UPDATED'}:
+            return 'incident_update'
+        if kind == 'PUSH_SELF_TEST':
+            return 'push_test'
+        return 'incident_update'
+
+    @staticmethod
+    def copy_for(notification_type, property_name, assignment_id, language='en'):
+        """Keep lock-screen copy useful while omitting addresses, names and evidence."""
+        english = {
+            'emergency_sos': ('Emergency SOS received', f'An emergency was reported at {property_name}. Open SecurePulse for details.'),
+            'marshal_assignment': ('New response assignment', f'Assignment #{assignment_id} at {property_name} needs your response.'),
+            'assignment_accepted': ('Response accepted', f'A marshal accepted the response at {property_name}.'),
+            'assignment_rejected': ('Response assignment updated', f'An assignment at {property_name} was declined or reassigned.'),
+            'marshal_en_route': ('Marshal en route', f'A marshal is on the way to {property_name}.'),
+            'marshal_arrived': ('Marshal arrived', f'A marshal has arrived at {property_name}.'),
+            'evidence_submitted': ('Evidence submitted', f'New incident evidence is ready to review at {property_name}.'),
+            'supervisor_decision': ('Supervisor decision', f'The response at {property_name} has a supervisor update.'),
+            'incident_closed': ('Incident closed', f'The incident at {property_name} has been closed.'),
+            'escalation': ('Emergency response needs attention', f'No responder is available for {property_name}; dispatch review is needed.'),
+            'push_test': ('SecurePulse notification test', 'Push notifications are connected to this device.'),
+            'incident_update': ('SecurePulse incident update', f'There is an update for {property_name}. Open SecurePulse to review it.'),
+        }
+        translations = {
+            'hi': {
+                'emergency_sos': ('आपातकालीन SOS प्राप्त हुआ', f'{property_name} पर आपातकाल की सूचना मिली है। विवरण देखने के लिए SecurePulse खोलें।'),
+                'marshal_assignment': ('नया आपातकालीन असाइनमेंट', f'{property_name} पर असाइनमेंट #{assignment_id} के लिए प्रतिक्रिया दें।'),
+                'assignment_accepted': ('प्रतिक्रिया स्वीकार की गई', f'{property_name} पर तैनात मार्शल ने प्रतिक्रिया स्वीकार की है।'),
+                'assignment_rejected': ('प्रतिक्रिया असाइनमेंट बदला गया', f'{property_name} पर असाइनमेंट अस्वीकार किया गया या फिर से सौंपा गया है।'),
+                'marshal_en_route': ('मार्शल रवाना हो गया है', f'मार्शल {property_name} की ओर जा रहा है।'),
+                'marshal_arrived': ('मार्शल पहुँच गया है', f'मार्शल {property_name} पहुँच गया है।'),
+                'evidence_submitted': ('साक्ष्य जमा किए गए', f'{property_name} की घटना के नए साक्ष्य समीक्षा के लिए उपलब्ध हैं।'),
+                'supervisor_decision': ('पर्यवेक्षक का निर्णय', f'{property_name} की प्रतिक्रिया पर पर्यवेक्षक ने अपडेट दिया है।'),
+                'incident_closed': ('घटना बंद की गई', f'{property_name} की घटना बंद कर दी गई है।'),
+                'escalation': ('आपातकालीन प्रतिक्रिया पर ध्यान दें', f'{property_name} के लिए कोई मार्शल उपलब्ध नहीं है। डिस्पैच समीक्षा आवश्यक है।'),
+                'push_test': ('SecurePulse सूचना जाँच', 'इस डिवाइस पर पुश सूचनाएँ जुड़ी हुई हैं।'),
+                'incident_update': ('SecurePulse घटना अपडेट', f'{property_name} के लिए अपडेट है। देखने के लिए SecurePulse खोलें।'),
+            },
+            'mr': {
+                'emergency_sos': ('आपत्कालीन SOS मिळाला', f'{property_name} येथे आपत्कालाची सूचना मिळाली. तपशील पाहण्यासाठी SecurePulse उघडा.'),
+                'marshal_assignment': ('नवीन आपत्कालीन काम', f'{property_name} येथील काम #{assignment_id} साठी प्रतिसाद द्या.'),
+                'assignment_accepted': ('प्रतिसाद स्वीकारला', f'{property_name} येथे मार्शलने प्रतिसाद स्वीकारला आहे.'),
+                'assignment_rejected': ('प्रतिसादाचे काम बदलले', f'{property_name} येथील काम नाकारले किंवा दुसऱ्याला दिले आहे.'),
+                'marshal_en_route': ('मार्शल निघाले आहेत', f'मार्शल {property_name} कडे येत आहेत.'),
+                'marshal_arrived': ('मार्शल पोहोचले आहेत', f'मार्शल {property_name} येथे पोहोचले आहेत.'),
+                'evidence_submitted': ('पुरावा सादर केला', f'{property_name} येथील घटनेचा नवीन पुरावा पाहण्यासाठी उपलब्ध आहे.'),
+                'supervisor_decision': ('पर्यवेक्षकाचा निर्णय', f'{property_name} येथील प्रतिसादाबाबत पर्यवेक्षकाने माहिती दिली आहे.'),
+                'incident_closed': ('घटना बंद केली', f'{property_name} येथील घटना बंद केली आहे.'),
+                'escalation': ('आपत्कालीन प्रतिसादाकडे लक्ष द्या', f'{property_name} साठी मार्शल उपलब्ध नाही. डिस्पॅच पुनरावलोकन आवश्यक आहे.'),
+                'push_test': ('SecurePulse सूचना चाचणी', 'या डिव्हाइसवर पुश सूचना जोडल्या आहेत.'),
+                'incident_update': ('SecurePulse घटना अपडेट', f'{property_name} साठी अपडेट आहे. पाहण्यासाठी SecurePulse उघडा.'),
+            },
+        }
+        return (translations.get(language, {}).get(notification_type)
+                or english.get(notification_type, english['incident_update']))

@@ -15,11 +15,12 @@ from app.core.auth import Principal
 from app.core.config import get_settings
 from app.core.dependencies import get_session, get_event_publisher, get_mutation_rate_limiter
 from app.core.exceptions import ApplicationError
-from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalEvidence, User
+from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalAvailability, MarshalEvidence, MarshalLocationHistory, MarshalProfile, MarshalPropertyCapability, NotificationAttempt, NotificationOutbox, PropertyMembership, User
 from app.repositories.dispatch import DispatchRepository
 from app.schemas.case import (AssignmentCancel, CaseAssignmentPage, CaseCommand, CaseDetail,
-    CaseEvidencePage, CaseOffer, CasePage, CaseSeverity, CaseSource, CaseStatus, CaseTimelinePage, OperatorMarshal)
-from app.schemas.dispatch import OfferView, SupervisorReview
+    CaseEvidencePage, CaseOffer, CasePage, CaseSeverity, CaseSource, CaseStatus, CaseTimelinePage,
+    MarshalFleetAssignment, MarshalFleetItem, OperatorMarshal)
+from app.schemas.dispatch import AssignmentTeamMember, OfferView, SupervisorReview
 from app.schemas.report import IncidentReport
 from app.services.closure_report import get_report
 from app.services.case_service import CaseService, assignment_filter
@@ -63,8 +64,93 @@ async def overview(property_id: int, principal: Principal = Depends(operator), s
 async def eligible_marshals(property_id: int, principal: Principal = Depends(operator), session: AsyncSession = Depends(get_session)):
     items = await DispatchRepository(session).eligible_marshals(property_id, datetime.now(timezone.utc) - timedelta(minutes=5))
     users = {user.id: user for user in (await session.scalars(select(User).where(User.id.in_([item.user_id for item in items])))).all()} if items else {}
+    capabilities = {}
+    if items:
+        rows = (await session.execute(select(MarshalPropertyCapability.marshal_profile_id,
+            MarshalPropertyCapability.capability).where(MarshalPropertyCapability.property_id == property_id,
+            MarshalPropertyCapability.marshal_profile_id.in_([item.id for item in items])))).all()
+        for profile_id, capability in rows:
+            capabilities.setdefault(profile_id, []).append(capability)
     return [OperatorMarshal(id=item.id, name=users[item.user_id].display_name,
-        service_area=item.service_area, capacity=item.capacity) for item in items]
+        service_area=item.service_area, capacity=item.capacity,
+        capabilities=sorted(capabilities.get(item.id, []))) for item in items]
+
+
+@router.get("/marshal-fleet", response_model=list[MarshalFleetItem])
+async def marshal_fleet(property_id: int, principal: Principal = Depends(operator), session: AsyncSession = Depends(get_session)):
+    """Property-scoped fleet status; precise GPS appears only for active local assignments."""
+    rows = (await session.execute(select(MarshalProfile, User).join(User, User.id == MarshalProfile.user_id)
+        .join(PropertyMembership, PropertyMembership.user_id == User.id).where(
+            PropertyMembership.property_id == property_id, PropertyMembership.active.is_(True),
+            PropertyMembership.role == "marshal").order_by(MarshalProfile.id))).all()
+    profiles = [profile for profile, _user in rows]
+    if not profiles:
+        return []
+    ids = [profile.id for profile in profiles]
+    now = datetime.now(timezone.utc)
+    availability_rows = (await session.scalars(select(MarshalAvailability).where(
+        MarshalAvailability.marshal_profile_id.in_(ids)))).all()
+    availability = {item.marshal_profile_id: item for item in availability_rows}
+    assignments = (await session.scalars(select(Assignment).where(Assignment.property_id == property_id,
+        Assignment.marshal_profile_id.in_(ids), DispatchService._capacity_filter(now))
+        .order_by(Assignment.offered_at.desc(), Assignment.id.desc()))).all()
+    assignments_by_profile = {}
+    for assignment in assignments:
+        assignments_by_profile.setdefault(assignment.marshal_profile_id, []).append(assignment)
+    load_rows = (await session.execute(select(Assignment.marshal_profile_id, func.count(Assignment.id))
+        .where(Assignment.marshal_profile_id.in_(ids), DispatchService._capacity_filter(now))
+        .group_by(Assignment.marshal_profile_id))).all()
+    active_loads = dict(load_rows)
+    capability_rows = (await session.execute(select(MarshalPropertyCapability.marshal_profile_id,
+        MarshalPropertyCapability.capability).where(MarshalPropertyCapability.property_id == property_id,
+        MarshalPropertyCapability.marshal_profile_id.in_(ids)))).all()
+    capabilities = {}
+    for profile_id, capability in capability_rows:
+        capabilities.setdefault(profile_id, []).append(capability)
+    move_assignment_by_profile = {}
+    for profile in profiles:
+        move_assignment_by_profile[profile.id] = next((item for item in assignments_by_profile.get(profile.id, [])
+            if item.status in {"ACCEPTED", "EN_ROUTE", "ON_SCENE", "INVESTIGATING", "PENDING_REVIEW"}), None)
+    move_ids = [item.id for item in move_assignment_by_profile.values() if item]
+    location_rows = (await session.scalars(select(MarshalLocationHistory).where(
+        MarshalLocationHistory.property_id == property_id,
+        MarshalLocationHistory.assignment_id.in_(move_ids),
+        MarshalLocationHistory.recorded_at >= now - timedelta(minutes=2),
+    ).order_by(MarshalLocationHistory.recorded_at.desc(), MarshalLocationHistory.id.desc()))).all() if move_ids else []
+    location_by_assignment = {}
+    for point in location_rows:
+        location_by_assignment.setdefault(point.assignment_id, point)
+    result = []
+    for profile, user in rows:
+        current = availability.get(profile.id)
+        updated = current.updated_at if current else None
+        if updated is not None and updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        fresh = bool(updated and updated >= now - timedelta(minutes=5))
+        local_assignments = assignments_by_profile.get(profile.id, [])
+        active_load = active_loads.get(profile.id, 0)
+        move_assignment = move_assignment_by_profile.get(profile.id)
+        current_location = None
+        point = location_by_assignment.get(move_assignment.id) if move_assignment else None
+        if point:
+            current_location = {"latitude": point.latitude, "longitude": point.longitude,
+                "accuracy_m": point.accuracy_m, "heading": point.heading,
+                "speed_mps": point.speed_mps, "updated_at": point.recorded_at}
+        is_active = bool(profile.active and user.active)
+        verified = profile.verification_status == "APPROVED"
+        is_on_duty = bool(is_active and verified and fresh and current and current.on_duty)
+        result.append(MarshalFleetItem(marshal_profile_id=profile.id, name=user.display_name,
+            service_area=profile.service_area, active=is_active,
+            verification_status=profile.verification_status,
+            on_duty=is_on_duty,
+            available=bool(is_on_duty and current.available and active_load < profile.capacity),
+            availability_updated_at=updated, capabilities=sorted(capabilities.get(profile.id, [])),
+            assignments=[MarshalFleetAssignment(id=item.id,
+                source="camera" if item.security_event_id is not None else "reporter",
+                source_id=item.security_event_id if item.security_event_id is not None else item.reporter_incident_id,
+                status=item.status, team_key=item.team_key) for item in local_assignments],
+            current_location=current_location))
+    return result
 
 
 @router.get("/{source}/{source_id}", response_model=CaseDetail)
@@ -143,7 +229,23 @@ async def assignments(property_id: int, source: CaseSource, source_id: int,
     total = await session.scalar(select(func.count()).select_from(statement.subquery()))
     items = list((await session.scalars(statement.order_by(Assignment.offered_at.desc(), Assignment.id.desc())
                                       .offset((page - 1) * page_size).limit(page_size))).all())
-    return CaseAssignmentPage(items=items, total=total, page=page, page_size=page_size)
+    team_keys = {item.team_key for item in items if item.team_key}
+    members_by_team = {}
+    if team_keys:
+        rows = (await session.execute(select(Assignment, User.display_name).join(
+            MarshalProfile, MarshalProfile.id == Assignment.marshal_profile_id).join(
+            User, User.id == MarshalProfile.user_id).where(Assignment.property_id == property_id,
+            Assignment.team_key.in_(team_keys)).order_by(Assignment.id))).all()
+        for member, name in rows:
+            members_by_team.setdefault(member.team_key, []).append(AssignmentTeamMember(
+                assignment_id=member.id, marshal_profile_id=member.marshal_profile_id,
+                name=name, status=member.status, role=member.team_role))
+    response_items = []
+    for item in items:
+        view = OfferView.model_validate(item)
+        view.team_members = members_by_team.get(item.team_key, []) if item.team_key else []
+        response_items.append(view)
+    return CaseAssignmentPage(items=response_items, total=total, page=page, page_size=page_size)
 
 
 @router.post("/{source}/{source_id}/offers", response_model=OfferView, status_code=201)
@@ -155,7 +257,8 @@ async def offer(property_id: int, source: CaseSource, source_id: int, body: Case
         incident_id=source_id if source == "camera" else None,
         reporter_incident_id=source_id if source == "reporter" else None,
         marshal_profile_id=body.marshal_profile_id, expires_in_seconds=body.expires_in_seconds,
-        idempotency_key=body.idempotency_key, actor_subject=principal.subject)
+        idempotency_key=body.idempotency_key, actor_subject=principal.subject,
+        required_capabilities=set(body.required_capabilities))
     await session.commit()
     await publish(property_id, source, source_id)
     return item
@@ -264,7 +367,7 @@ async def grant(property_id: int, source: CaseSource, source_id: int, evidence_i
         incident, item = await CaseService(session).evidence_record(property_id, source, source_id, evidence_id)
         if source == "reporter":
             await ReporterStorage(get_settings()).ensure(item.file_path)
-        elif not evidence_api.frigate_snapshot(item, incident):
+        elif not evidence_api.frigate_snapshot(item, incident) and not evidence_api.frigate_clip(item, incident):
             evidence_api.media_path(item.file_path)
     settings = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(seconds=60)
@@ -288,10 +391,12 @@ async def content(property_id: int, source: CaseSource, source_id: int, evidence
     settings = get_settings()
     try:
         claims = jwt.decode(grant, settings.jwt_secret, algorithms=[settings.jwt_algorithm], audience="operator-case-evidence",
-            # assignment_id is deliberately null for incident media. Requiring it
-            # makes PyJWT reject every normal evidence grant as missing.
             options={"require": ["aud", "exp", "sub", "source", "source_id", "property_id", "evidence_id", "media_source"]})
-        if (claims["sub"], claims["source"], claims["source_id"], claims["property_id"], claims["evidence_id"], claims["media_source"], claims.get("assignment_id")) != (
+        # Incident media has an explicit null assignment binding. PyJWT's
+        # required-claim check rejects nulls, so check presence separately.
+        if "assignment_id" not in claims:
+            raise ValueError("Missing assignment binding")
+        if (claims["sub"], claims["source"], claims["source_id"], claims["property_id"], claims["evidence_id"], claims["media_source"], claims["assignment_id"]) != (
                 principal.subject, source, source_id, property_id, evidence_id, media_source, assignment_id):
             raise ValueError("Grant binding mismatch")
     except (jwt.InvalidTokenError, ValueError, TypeError):

@@ -108,7 +108,20 @@ export async function download(path: string, options: RequestInit = {}): Promise
   return (await dashboardResponse(path, options)).blob();
 }
 
-function mapCamera(camera: ApiCamera): Camera {
+function mapCamera(camera: ApiCamera & {
+  health_details?: {
+    connection_state: string;
+    stream_available: boolean;
+    camera_fps: number | null;
+    process_fps: number | null;
+    detection_fps: number | null;
+    detection_enabled: boolean | null;
+    last_successful_frame_at: string | null;
+    reconnection_attempts: number;
+    last_detection_at: string | null;
+    decoding_errors: number;
+  } | null;
+}): Camera {
   return {
     id: String(camera.id),
     name: camera.name,
@@ -116,6 +129,20 @@ function mapCamera(camera: ApiCamera): Camera {
     status: camera.enabled ? 'enabled' : 'disabled',
     lastSeen: camera.updated_at ?? camera.created_at ?? '',
     healthStatus: camera.health_status ?? 'unknown',
+    healthDetails: camera.health_details
+      ? {
+          connectionState: camera.health_details.connection_state,
+          streamAvailable: camera.health_details.stream_available,
+          cameraFps: camera.health_details.camera_fps,
+          processFps: camera.health_details.process_fps,
+          detectionFps: camera.health_details.detection_fps,
+          detectionEnabled: camera.health_details.detection_enabled,
+          lastSuccessfulFrameAt: camera.health_details.last_successful_frame_at,
+          reconnectionAttempts: camera.health_details.reconnection_attempts,
+          lastDetectionAt: camera.health_details.last_detection_at,
+          decodingErrors: camera.health_details.decoding_errors,
+        }
+      : undefined,
   };
 }
 
@@ -149,16 +176,16 @@ export function mapAlert(event: SecurityEvent): SecurityAlert {
 
 export async function fetchDashboardData(propertyId: number, signal?: AbortSignal, unified = false): Promise<DashboardData> {
   const base = `/properties/${propertyId}`;
-  const [apiCameras, eventPage, apiTracks, cameraOverview, caseOverview] = await Promise.all([
+  const [apiCameras, eventPage, apiTracks, cameraOverview, caseOverview, alertPage] = await Promise.all([
     request<ApiCamera[]>(`${base}/cameras`, { signal }),
     request<EventPage>(`${base}/incidents`, { signal }),
     request<Record<string, ApiTrack[]>>(`${base}/tracks`, { signal }),
     request<DashboardData['overview']>(`${base}/overview`, { signal }),
     unified ? request<CaseOverview>(`${base}/cases/overview`, { signal }) : Promise.resolve(null),
+    request<EventPage>(`${base}/incidents?active_alerts=true`, { signal }),
   ]);
   const events = eventPage.items.map(mapEvent);
-  const alerts = events
-    .filter((event) => ['OPEN', 'ACKNOWLEDGED'].includes(event.status ?? ''))
+  const alerts = alertPage.items.map(mapEvent)
     .filter((event) => ['high', 'critical'].includes(event.severity?.toLowerCase() ?? ''))
     .map(mapAlert);
 
@@ -178,8 +205,114 @@ export function frigateWebRtcUrl(propertyId: number, cameraId: string): string {
   return `${dashboardBase}/properties/${propertyId}/cameras/${encodeURIComponent(cameraId)}/webrtc`;
 }
 
-export interface PropertyAccess { id: number; name: string; address: string | null; role: 'owner' | 'dispatcher' | 'reporter' }
-export interface Profile { id: number; name: string; email: string; properties: PropertyAccess[] }
+export interface DiscoveredStreamProfile {
+  token: string;
+  name: string;
+  rtsp_url: string | null;
+  encoding: string | null;
+  resolution: string | null;
+}
+
+export interface DiscoveredCamera {
+  ip_address: string;
+  port: number;
+  manufacturer: string | null;
+  model: string | null;
+  protocol: 'onvif' | 'manual_rtsp';
+  onvif_xaddr: string | null;
+  profiles: DiscoveredStreamProfile[];
+}
+
+export interface CameraValidationResult {
+  reachable: boolean;
+  authenticated: boolean;
+  frame_captured: boolean;
+  sanitized_rtsp_url: string;
+  codec: string | null;
+  resolution: string | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  preview_jpeg_base64: string | null;
+  error_code: string | null;
+  message: string;
+}
+
+export interface CameraRegisterPayload {
+  property_id: number;
+  name: string;
+  location: string | null;
+  rtsp_url: string;
+  username?: string;
+  password?: string;
+  stream_profile?: string;
+  discovery_protocol: 'onvif' | 'manual_rtsp';
+  enabled: boolean;
+  detect_width?: number;
+  detect_height?: number;
+  detect_fps?: number;
+}
+
+export async function fetchWebRtcIceServers(propertyId: number, signal?: AbortSignal): Promise<RTCIceServer[]> {
+  try {
+    const result = await request<{ ice_servers: RTCIceServer[] }>(`/properties/${propertyId}/cameras/webrtc-config`, { signal });
+    return Array.isArray(result.ice_servers) ? result.ice_servers : [];
+  } catch {
+    return [];
+  }
+}
+
+export function discoverPropertyCameras(propertyId: number, networkCidr: string): Promise<DiscoveredCamera[]> {
+  return request<DiscoveredCamera[]>(`/properties/${propertyId}/cameras/discover`, {
+    method: 'POST',
+    body: JSON.stringify({ network_cidr: networkCidr, timeout_seconds: 2.0 }),
+  });
+}
+
+export function validatePropertyCamera(
+  propertyId: number,
+  payload: { rtsp_url: string; username?: string; password?: string; capture_preview?: boolean },
+): Promise<CameraValidationResult> {
+  return request<CameraValidationResult>(`/properties/${propertyId}/cameras/validate`, {
+    method: 'POST',
+    body: JSON.stringify({ ...payload, capture_preview: payload.capture_preview ?? true }),
+  });
+}
+
+export function registerPropertyCamera(propertyId: number, payload: CameraRegisterPayload): Promise<ApiCamera> {
+  return request<ApiCamera>(`/properties/${propertyId}/cameras`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function reconnectPropertyCamera(propertyId: number, cameraId: string): Promise<{
+  camera_id: number;
+  frigate_camera_name: string;
+  reconnected: boolean;
+  connection_state: string;
+  reconnection_attempts: number;
+  message: string;
+}> {
+  return request(`/properties/${propertyId}/cameras/${encodeURIComponent(cameraId)}/reconnect`, {
+    method: 'POST',
+  });
+}
+
+export function deletePropertyCamera(propertyId: number, cameraId: string): Promise<{
+  camera_id: number;
+  frigate_camera_name: string;
+  deleted: boolean;
+  frigate_updated: boolean;
+  message: string;
+}> {
+  return request(`/properties/${propertyId}/cameras/${encodeURIComponent(cameraId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export interface PropertyAccess { id: number; name: string; address: string | null; latitude?: number | null; longitude?: number | null; role: 'owner' | 'dispatcher' | 'reporter' }
+export interface Profile { id: number; name: string; email: string; preferred_language?: 'en' | 'hi' | 'mr'; properties: PropertyAccess[] }
 export interface IncidentHistory { id: number; previous_status: string | null; new_status: string; actor_subject: string; reason: string; occurred_at: string }
 export interface Evidence { id: number; type: string; timestamp: string }
 export interface IncidentRecord extends ApiEvent { zone: string | null }

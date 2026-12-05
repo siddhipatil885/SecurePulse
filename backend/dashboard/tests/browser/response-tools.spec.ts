@@ -3,8 +3,8 @@ import type { Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 const password = 'Dashboard-test-pass123';
-test.beforeEach(async ({ request }) => {
-  expect((await request.post('http://127.0.0.1:18081/__test/reset')).ok()).toBeTruthy();
+test.beforeEach(async ({ request }, testInfo) => {
+  expect((await request.post(`${testInfo.config.metadata.testApiUrl ?? 'http://127.0.0.1:18081'}/__test/reset`)).ok()).toBeTruthy();
 });
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: 'wait' }); });
 
@@ -34,11 +34,11 @@ async function openIncident(page: Page, accept = true) {
   await page.getByRole('button', { name: /^Incidents \(/ }).click();
   await page.getByRole('button', { name: new RegExp(`#${incident.id} · THEFT`) }).click();
   await expect(page.getByRole('heading', { name: `Reported incident #${incident.id}`, exact: true })).toBeVisible();
-  return { incident, assignment, marshal };
+  return { incident, assignment, marshal, owner };
 }
 
 test('live marshal positions refresh without a click, export in the report and disappear after completion', async ({ page }) => {
-  const { incident, assignment, marshal } = await openIncident(page);
+  const { incident, assignment, marshal, owner } = await openIncident(page);
   await expect(page.getByText('Waiting for the responder to share a location.')).toBeVisible();
   const locationUrl = `/api/v1/marshal/assignments/${assignment.id}/location`;
   expect((await page.request.post(locationUrl, { headers: marshal, data: { latitude: 19, longitude: 72, accuracy_m: 5, speed_mps: 8 } })).status()).toBe(200);
@@ -48,7 +48,7 @@ test('live marshal positions refresh without a click, export in the report and d
   await expect.poll(async () => (await page.request.post(locationUrl, { headers: marshal,
     data: { latitude: 19.001, longitude: 72.001, accuracy_m: 5, speed_mps: 8 } })).status(), { intervals: [1000], timeout: 10000 }).toBe(200);
   await expect(page.getByText('19.00100, 72.00100', { exact: true })).toBeVisible({ timeout: 5000 });
-  await expect(page.getByRole('link', { name: 'Open reported position in maps' })).toHaveAttribute('href', /19.001.*72.001/);
+  await expect(page.getByRole('link', { name: 'View incident and responder route in Maps' })).toHaveAttribute('href', /origin=19.001.*destination=19.01.*72.01/);
   const downloadEvent = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download incident report', exact: true }).click();
   const download = await downloadEvent;
@@ -88,6 +88,18 @@ test('stale positions are labelled and their arrival estimates are hidden', asyn
   await openIncident(page);
   await expect(page.getByText(/Location is stale/)).toBeVisible();
   await expect(page.getByText('19.00000, 72.00000', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Estimated arrival:/)).toHaveCount(0);
+});
+
+test('poor GPS accuracy keeps the last point visible but suppresses ETA', async ({ page }) => {
+  const { assignment, marshal } = await openIncident(page);
+  const result = await page.request.post(`/api/v1/marshal/assignments/${assignment.id}/location`, {
+    headers: marshal, data: { latitude: 19, longitude: 72, accuracy_m: 150, speed_mps: 8 },
+  });
+  expect(result.status()).toBe(200);
+  await expect(page.getByText('19.00000, 72.00000', { exact: true })).toBeVisible({ timeout: 5000 });
+  await expect(page.getByText('Reported accuracy: ±150 metres')).toBeVisible();
+  await expect(page.getByText('ETA unavailable because this GPS fix is too imprecise.')).toBeVisible();
   await expect(page.getByText(/Estimated arrival:/)).toHaveCount(0);
 });
 

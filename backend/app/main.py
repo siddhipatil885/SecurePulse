@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import delete
 
+from app.api.sos import router as sos_router
 from app.api.cameras import router as cameras_router
 from app.api.dispatch import router as dispatch_router
 from app.api.marshal import router as marshal_router
@@ -27,6 +28,7 @@ from app.api.tracks import router as tracks_router
 from app.api.dashboard import router as dashboard_router
 from app.api.operator_cases import router as operator_cases_router
 from app.api.reporter_live import router as reporter_live_router
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.account_recovery import router as account_recovery_router
 from app.core.config import get_settings
 from app.core.dependencies import get_event_publisher, get_person_tracker
@@ -54,6 +56,7 @@ from app.services.dispatch_workers import (
     TimeoutEscalator,
 )
 from app.services.event_processor import EventProcessor
+from app.services.mqtt_inbox_service import MQTTInboxService
 from app.workers.frigate_listener import FrigateListener
 
 logger = logging.getLogger(__name__)
@@ -64,6 +67,7 @@ _mqtt_connected = False
 _mqtt_event_queue: queue.Queue[DetectionEvent] | None = None
 _mqtt_queue_rejections = 0
 _mqtt_processing_failures = 0
+_mqtt_inbox_service: MQTTInboxService | None = None
 
 
 @asynccontextmanager
@@ -71,11 +75,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Initialize MQTT listener and manage application lifecycle."""
 
     global _frigate_listener, _mqtt_connected, _mqtt_event_queue
-    global _mqtt_queue_rejections, _mqtt_processing_failures
+    global _mqtt_queue_rejections, _mqtt_processing_failures, _mqtt_inbox_service
 
     settings = get_settings()
     configure_logging(settings.log_level)
     logger.info("Application startup", extra={"app_name": settings.app_name})
+    if settings.dispatch_notification_provider == "disabled":
+        logger.warning("Push delivery is disabled; notification intents will remain queued for later delivery")
+    elif settings.dispatch_notification_provider == "expo":
+        logger.info("Expo push delivery is explicitly enabled")
+        if not settings.expo_push_access_token:
+            logger.warning("EXPO_PUSH_ACCESS_TOKEN is unset; Expo requests will be unauthenticated")
+    elif settings.dispatch_notification_provider == "routing":
+        logger.info("Expo push and configured external alert routing are explicitly enabled")
+        if not settings.expo_push_access_token:
+            logger.warning("EXPO_PUSH_ACCESS_TOKEN is unset; Expo requests will be unauthenticated")
 
     _mqtt_event_queue = queue.Queue(maxsize=settings.mqtt_event_queue_size)
     _mqtt_queue_rejections = 0
@@ -203,9 +217,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         detection_worker_task = asyncio.create_task(process_detection_queue())
 
+        inbox_service = MQTTInboxService(
+            session_factory=session_factory,
+            settings=settings,
+        )
+        _mqtt_inbox_service = inbox_service
+
+        def processor_builder(session: AsyncSession) -> EventProcessor:
+            return EventProcessor(
+                session=session,
+                camera_repository=CameraRepository(session),
+                event_repository=EventRepository(session),
+                security_engine=security_engine,
+                security_engine_failure_mode=settings.security_engine_failure_mode,
+                publisher=event_publisher,
+                event_cooldown_seconds=settings.frigate_event_cooldown_seconds,
+                person_tracker=person_tracker,
+                security_engine_supports_tracking=(
+                    using_local_security_engine
+                    or settings.security_engine_supports_tracking
+                ),
+                alert_routing_destinations=settings.parsed_alert_routing_destinations,
+            )
+
+        inbox_service.set_processor_builder(processor_builder)
+        inbox_service.start_worker()
+
         _frigate_listener = FrigateListener(
             on_detection=on_detection,
             settings=settings,
+            inbox_persister=inbox_service.ingest_message,
+            loop=asyncio.get_running_loop(),
         )
         _mqtt_connected = _frigate_listener.start()
 
@@ -297,6 +339,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         _frigate_listener.stop()
         logger.info("Frigate MQTT listener stopped")
 
+    if _mqtt_inbox_service is not None:
+        await _mqtt_inbox_service.stop_worker()
+
     if track_reaper_task is not None:
         track_reaper_task.cancel()
         try:
@@ -360,6 +405,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    app.include_router(sos_router, prefix="/api/v1")
     app.include_router(health_router)
     app.include_router(cameras_router, prefix="/api/v1")
     app.include_router(events_router, prefix="/api/v1")

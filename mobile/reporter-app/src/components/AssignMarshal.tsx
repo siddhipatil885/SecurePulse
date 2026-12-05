@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Pressable, Text, TextInput, View } from 'react-native';
+import { Alert, Linking, Pressable, View } from 'react-native';
+import { LocalizedText as Text, LocalizedTextInput as TextInput } from '../localization';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import MapView, { Marker, Polyline } from 'react-native-maps';
 import { api, useAuth } from '../auth/AuthProvider';
@@ -19,10 +20,10 @@ export function AssignMarshal({ propertyId, source, incidentId, status, destinat
   const [chatDraft, setChatDraft] = useState('');
   const retryKey = useRef<{ selection: string; key: string } | null>(null);
   const assignment = useQuery({ queryKey: ['owner-assignment', state.profile?.id, propertyId, source, incidentId], enabled: permitted,
-    queryFn: () => api.assignment(propertyId, source, incidentId), refetchInterval: 10000 });
+    queryFn: () => api.assignment(propertyId, source, incidentId), refetchInterval: 5000 });
   const tracking = assignment.data && ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.data.status);
   const locationHistory = useQuery({ queryKey: ['owner-assignment-location', state.profile?.id, propertyId, assignment.data?.id], enabled: permitted && Boolean(tracking),
-    queryFn: () => api.assignmentLocationHistory(propertyId, assignment.data!.id), refetchInterval: 30000, staleTime: 20000 });
+    queryFn: () => api.assignmentLocationHistory(propertyId, assignment.data!.id), refetchInterval: 5000, staleTime: 4000 });
   const candidates = useQuery({ queryKey: ['eligible-marshals', state.profile?.id, propertyId], enabled: permitted && choosing,
     queryFn: () => api.eligibleMarshals(propertyId), staleTime: 0 });
   useEffect(() => {
@@ -96,8 +97,19 @@ export function AssignMarshal({ propertyId, source, incidentId, status, destinat
     {assignment.data && ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'].includes(assignment.data.status) && <>
       {assignment.data.responder_location ? <View style={ui.card}>
         <Text style={ui.heading}>Live responder location</Text>
-        <Notice>Updated {new Date(assignment.data.responder_location.updated_at).toLocaleTimeString()}</Notice>
+        {(() => {
+          const point = assignment.data!.responder_location!;
+          const ageMs = Date.now() - Date.parse(point.updated_at);
+          const fresh = Number.isFinite(ageMs) && ageMs >= -5000 && ageMs <= 30000;
+          const movement = !fresh || point.speed_mps == null ? 'Movement unknown' : point.speed_mps >= 1 ? 'Reported as moving' : 'Reported as stationary';
+          return <>
+            <Notice>{fresh ? 'Tracking active' : 'Location stale · waiting for the next update'} · {movement}</Notice>
+            <Notice>Last updated {new Date(point.updated_at).toLocaleTimeString()}{point.accuracy_m != null ? ` · accuracy ±${Math.round(point.accuracy_m)} m` : ''}</Notice>
+          </>;
+        })()}
         {assignment.data.responder_location.distance_m != null && <Notice>{(assignment.data.responder_location.distance_m / 1000).toFixed(1)} km from the incident{assignment.data.responder_location.eta_seconds != null ? ` · about ${Math.max(1, Math.ceil(assignment.data.responder_location.eta_seconds / 60))} min` : ''}</Notice>}
+        {assignment.data.responder_location.eta_seconds != null && <Notice>{assignment.data.responder_location.eta_source === 'road_route' ? 'Road routing estimate; live traffic is not included.' : 'Approximate ETA from straight-line distance; it is not a road-route estimate.'}</Notice>}
+        {assignment.data.responder_location.eta_seconds == null && assignment.data.responder_location.accuracy_m != null && assignment.data.responder_location.accuracy_m > 100 && <Notice>ETA unavailable because this GPS fix is too imprecise.</Notice>}
         <MapView style={{ height: 220, borderRadius: 12 }} region={{
           latitude: (assignment.data.responder_location.latitude + (destinationLatitude ?? assignment.data.responder_location.latitude)) / 2,
           longitude: (assignment.data.responder_location.longitude + (destinationLongitude ?? assignment.data.responder_location.longitude)) / 2,
@@ -106,6 +118,7 @@ export function AssignMarshal({ propertyId, source, incidentId, status, destinat
         }}>
           <Marker coordinate={{ latitude: assignment.data.responder_location.latitude, longitude: assignment.data.responder_location.longitude }} title="Marshal location" description="Latest location update" pinColor="#0f766e" />
           {destinationLatitude != null && destinationLongitude != null && <Marker coordinate={{ latitude: destinationLatitude, longitude: destinationLongitude }} title="Incident location" pinColor="#dc2626" />}
+          {!!assignment.data.responder_location.route_coordinates?.length && <Polyline coordinates={assignment.data.responder_location.route_coordinates} strokeColor="#2563eb" strokeWidth={4} />}
           {!!locationHistory.data?.items.length && <Polyline coordinates={locationHistory.data.items.map(point => ({ latitude: point.latitude, longitude: point.longitude }))} strokeColor="#0f766e" strokeWidth={4} />}
         </MapView>
         {locationHistory.data?.items.length ? <>

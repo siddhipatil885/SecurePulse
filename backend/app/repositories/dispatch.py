@@ -1,7 +1,6 @@
 """Transaction-neutral persistence for dispatch and notification workers."""
 
 from datetime import datetime, timedelta, timezone
-from math import asin, cos, radians, sin, sqrt
 import random
 
 from sqlalchemy import and_, func, or_, select
@@ -13,6 +12,7 @@ from app.models import (
     AuditRecord,
     IncidentStatusHistory,
     MarshalAvailability,
+    MarshalPropertyCapability,
     MarshalProfile,
     NotificationAttempt,
     NotificationOutbox,
@@ -22,6 +22,8 @@ from app.models import (
     SecurityEvent,
     User,
 )
+from app.models.tenancy import Property
+from app.services.location import distance_metres, estimate_eta_seconds
 
 
 class DispatchRepository:
@@ -140,6 +142,8 @@ class DispatchRepository:
         fresh_since: datetime,
         excluded_profile_ids: set[int] | None = None,
         destination: tuple[float, float] | None = None,
+        required_capabilities: set[str] | None = None,
+        priority: str = "NORMAL",
     ) -> list[MarshalProfile]:
         now = datetime.now(timezone.utc)
 
@@ -168,15 +172,15 @@ class DispatchRepository:
                 PropertyMembership,
                 and_(
                     PropertyMembership.user_id == MarshalProfile.user_id,
-                    PropertyMembership.property_id == MarshalProfile.property_id,
+                    PropertyMembership.property_id == property_id,
                 ),
             )
+            .join(Property, and_(Property.id == PropertyMembership.property_id, Property.active.is_(True)))
             .join(
                 MarshalAvailability,
                 MarshalAvailability.marshal_profile_id == MarshalProfile.id,
             )
             .where(
-                MarshalProfile.property_id == property_id,
                 MarshalProfile.active.is_(True),
                 MarshalProfile.verification_status == 'APPROVED',
                 User.active.is_(True),
@@ -195,11 +199,17 @@ class DispatchRepository:
                 MarshalProfile.id.not_in(excluded_profile_ids)
             )
 
-        rows = (await self.session.execute(statement)).all()
-        if destination is None:
-            return [profile for profile, _load, _availability in rows]
+        required = sorted(required_capabilities or set())
+        if required:
+            capability_count = (select(func.count(MarshalPropertyCapability.id))
+                .where(MarshalPropertyCapability.marshal_profile_id == MarshalProfile.id,
+                    MarshalPropertyCapability.property_id == property_id,
+                    MarshalPropertyCapability.capability.in_(required))
+                .correlate(MarshalProfile).scalar_subquery())
+            statement = statement.where(capability_count == len(required))
 
-        target_latitude, target_longitude = destination
+        rows = (await self.session.execute(statement)).all()
+        target_latitude, target_longitude = destination or (None, None)
 
         def ranked(row):
             profile, load, availability = row
@@ -207,19 +217,35 @@ class DispatchRepository:
             if updated_at is not None and updated_at.tzinfo is None:
                 updated_at = updated_at.replace(tzinfo=timezone.utc)
             location_is_fresh = bool(
+                destination is not None
+                and
                 availability.latitude is not None
                 and availability.longitude is not None
                 and updated_at is not None
                 and updated_at >= now - timedelta(minutes=2)
             )
-            if not location_is_fresh:
-                return (1, float("inf"), load, profile.id)
-            lat1, lat2 = radians(availability.latitude), radians(target_latitude)
-            delta_lat = lat2 - lat1
-            delta_lon = radians(target_longitude - availability.longitude)
-            haversine = sin(delta_lat / 2) ** 2 + cos(lat1) * cos(lat2) * sin(delta_lon / 2) ** 2
-            distance_m = 6_371_000 * 2 * asin(sqrt(min(1.0, haversine)))
-            return (0, distance_m, load, profile.id)
+            if destination is None:
+                distance_m = 0.0
+                eta_seconds = 0
+                location_penalty = 0
+            elif not location_is_fresh:
+                distance_m = float("inf")
+                eta_seconds = 2700
+                location_penalty = 900
+            else:
+                distance_m = distance_metres(availability.latitude, availability.longitude,
+                    target_latitude, target_longitude)
+                eta_seconds = estimate_eta_seconds(distance_m, availability.location_speed_mps)
+                location_penalty = 0
+            availability_time = availability.updated_at
+            if availability_time.tzinfo is None:
+                availability_time = availability_time.replace(tzinfo=timezone.utc)
+            availability_age = max(0, (now - availability_time).total_seconds())
+            workload_ratio = float(load) / max(1, profile.capacity)
+            workload_weight = {"EMERGENCY": 120, "HIGH": 300}.get(priority, 600)
+            freshness_weight = 0.2 if priority == "EMERGENCY" else 0.1
+            score = eta_seconds + workload_ratio * workload_weight + location_penalty + availability_age * freshness_weight
+            return (score, eta_seconds, workload_ratio, availability_age, distance_m, profile.id)
 
         return [profile for profile, _load, _availability in sorted(rows, key=ranked)]
 

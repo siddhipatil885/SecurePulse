@@ -1,4 +1,5 @@
-import { Text, TextInput, View } from 'react-native';
+import { View } from 'react-native';
+import { LocalizedText as Text, LocalizedTextInput as TextInput } from '../localization';
 import { useState } from 'react';
 import { session, useAuth } from '../auth/AuthProvider';
 import { Screen } from '../components/Screen';

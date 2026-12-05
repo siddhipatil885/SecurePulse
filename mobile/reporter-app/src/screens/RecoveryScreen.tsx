@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Text, TextInput } from 'react-native';
+import { LocalizedText as Text, LocalizedTextInput as TextInput } from '../localization';
 import { router } from 'expo-router';
 import { api } from '../auth/AuthProvider';
 import { Screen } from '../components/Screen';

@@ -6,7 +6,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
 from typing import Literal
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,10 +23,20 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.reporter_auth import get_reporter, hash_password, issue_token, require_reporter_auth_enabled
 from app.database.database import get_session_factory
 from app.models import Property, PropertyMembership, User, SecurityEvent
-from app.schemas.camera import CameraResponse
+from app.schemas.camera import (
+    CameraDeleteResponse,
+    CameraDiscoveryRequest,
+    CameraReconnectResponse,
+    CameraRegisterRequest,
+    CameraResponse,
+    CameraUpdateRequest,
+    CameraValidateRequest,
+    CameraValidationResponse,
+    DiscoveredCameraResponse,
+)
 from app.schemas.event import EventPage, EventResponse
 from app.schemas.incident import IncidentCommand, IncidentHistoryResponse, EvidenceResponse
-from app.schemas.reporter import LoginRequest
+from app.schemas.reporter import LoginRequest, LanguagePreferenceUpdate
 from app.services.camera_service import CameraService
 from app.services.event_service import EventService
 from app.services.incident_service import IncidentService
@@ -55,6 +65,15 @@ router = APIRouter(prefix="/dashboard", tags=["dashboard"], dependencies=[Depend
 
 
 class PropertyInput(BaseModel):
+    latitude: float | None = Field(default=None, ge=-90, le=90, allow_inf_nan=False)
+    longitude: float | None = Field(default=None, ge=-180, le=180, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def coordinates_together(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Provide both shop coordinates.")
+        return self
+
     name: str = Field(min_length=2, max_length=255)
     address: str = Field(min_length=5, max_length=1000)
 
@@ -121,8 +140,17 @@ async def profile(user: User, session: AsyncSession):
         PropertyMembership.user_id == user.id, PropertyMembership.active.is_(True), Property.active.is_(True),
         PropertyMembership.role.in_(["owner", "dispatcher", "reporter"])).order_by(Property.id))).all()
     return {"id": user.id, "name": user.display_name, "email": user.email,
-            "properties": [{"id": item.id, "name": item.name, "address": item.address, "role": role}
+            "preferred_language": user.preferred_language or "en",
+            "properties": [{"id": item.id, "name": item.name, "address": item.address, "latitude": item.latitude, "longitude": item.longitude, "role": role}
                            for item, role in rows]}
+
+
+@router.put("/auth/language")
+async def update_language(body: LanguagePreferenceUpdate, user: User = Depends(current_user),
+                          session: AsyncSession = Depends(get_session)):
+    user.preferred_language = body.language
+    await session.commit()
+    return await profile(user, session)
 
 
 @router.get("/config")
@@ -147,7 +175,7 @@ async def register(body: Registration, request: Request, response: Response,
         user = User(subject=f"dashboard:{uuid4().hex}", email=body.email, display_name=body.full_name,
                     password_hash=await run_in_threadpool(hash_password, body.password))
     # A new account may create a new property, never claim an existing property.
-    item = Property(slug=uuid4().hex, name=body.name, address=body.address)
+    item = Property(slug=uuid4().hex, name=body.name, address=body.address, latitude=body.latitude, longitude=body.longitude)
     try:
         session.add_all([user, item])
         await session.flush()
@@ -186,7 +214,7 @@ async def logout(response: Response, user: User = Depends(current_user), session
 
 @router.post("/properties", status_code=201)
 async def create_property(body: PropertyInput, user: User = Depends(current_user), session: AsyncSession = Depends(get_session)):
-    item = Property(slug=uuid4().hex, name=body.name, address=body.address)
+    item = Property(slug=uuid4().hex, name=body.name, address=body.address, latitude=body.latitude, longitude=body.longitude)
     session.add(item)
     await session.flush()
     session.add(PropertyMembership(user_id=user.id, property_id=item.id, role="owner"))
@@ -203,6 +231,8 @@ async def update_property(property_id: int, body: PropertyInput, user: User = De
         raise ApplicationError("FORBIDDEN", "Only the property owner may edit these details.", 403)
     item = await session.get(Property, property_id)
     item.name, item.address = body.name, body.address
+    if "latitude" in body.model_fields_set or "longitude" in body.model_fields_set:
+        item.latitude, item.longitude = body.latitude, body.longitude
     await session.commit()
     return await profile(user, session)
 
@@ -214,10 +244,14 @@ async def cameras(principal: Principal = Depends(property_access), service: Came
 
 @router.get("/properties/{property_id}/incidents", response_model=EventPage)
 async def incidents(page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=100),
+                    active_alerts: bool = Query(False),
                     status: Literal["OPEN", "ACKNOWLEDGED", "UNCLASSIFIED", "RESOLVED", "DISMISSED", "CLOSED"] | None = None,
                     severity: Literal["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"] | None = None,
                     principal: Principal = Depends(property_access), session: AsyncSession = Depends(get_session)):
     statement = select(SecurityEvent).where(SecurityEvent.property_id.in_(principal.property_ids))
+    if active_alerts:
+        statement = statement.where(SecurityEvent.severity.in_(["HIGH", "CRITICAL"]),
+            SecurityEvent.status.not_in(["RESOLVED", "DISMISSED", "CLOSED"]))
     if status is not None:
         statement = statement.where(SecurityEvent.status == status)
     if severity is not None:
@@ -290,6 +324,84 @@ async def evidence_content(evidence_id: int, grant: str = Query(min_length=1, ma
 @router.post("/properties/{property_id}/cameras/{camera_id}/webrtc")
 async def webrtc(camera_id: int, request: Request, principal: Principal = Depends(property_access), service: CameraService = Depends(get_camera_service)):
     return await frigate_api.negotiate_webrtc(camera_id, request, principal, service)
+
+
+@router.get("/properties/{property_id}/cameras/webrtc-config")
+async def property_webrtc_config(principal: Principal = Depends(property_access)):
+    _ = principal
+    return {"ice_servers": frigate_api.webrtc_ice_servers()}
+
+
+def _require_camera_admin(principal: Principal) -> None:
+    if "write" not in principal.scopes:
+        raise ApplicationError("FORBIDDEN", "Only property owners and dispatchers may onboard or manage cameras.", 403)
+
+
+@router.post("/properties/{property_id}/cameras/discover", response_model=list[DiscoveredCameraResponse])
+async def discover_property_cameras(
+    body: CameraDiscoveryRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.discover_cameras(body)
+
+
+@router.post("/properties/{property_id}/cameras/validate", response_model=CameraValidationResponse)
+async def validate_property_camera(
+    body: CameraValidateRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.validate_stream(body)
+
+
+@router.post("/properties/{property_id}/cameras", response_model=CameraResponse, status_code=201)
+async def register_property_camera(
+    property_id: int,
+    body: CameraRegisterRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    if body.property_id != property_id:
+        raise ApplicationError("PROPERTY_MISMATCH", "Camera property ID does not match the selected property.", 422)
+    return await service.register_camera(body)
+
+
+@router.patch("/properties/{property_id}/cameras/{camera_id}", response_model=CameraResponse)
+async def update_property_camera(
+    camera_id: int,
+    body: CameraUpdateRequest,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.update_camera(camera_id, body, property_ids=principal.property_ids)
+
+
+@router.post("/properties/{property_id}/cameras/{camera_id}/reconnect", response_model=CameraReconnectResponse)
+async def reconnect_property_camera(
+    camera_id: int,
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.reconnect_camera(camera_id, property_ids=principal.property_ids)
+
+
+@router.delete("/properties/{property_id}/cameras/{camera_id}", response_model=CameraDeleteResponse)
+async def delete_property_camera(
+    camera_id: int,
+    remove_from_frigate: bool = Query(True),
+    principal: Principal = Depends(property_access),
+    service: CameraService = Depends(get_camera_service),
+):
+    _require_camera_admin(principal)
+    return await service.remove_camera(
+        camera_id, property_ids=principal.property_ids, remove_from_frigate=remove_from_frigate
+    )
 
 
 @router.websocket("/properties/{property_id}/stream")

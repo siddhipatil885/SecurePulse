@@ -1,0 +1,62 @@
+# SecurePulse Production Reverse Proxy & TLS Termination
+{
+    admin off
+    log {
+        output stdout
+        format json
+        level INFO
+    }
+}
+
+# Configurable domain; defaults to localhost (auto-internal TLS) or public FQDN (Let's Encrypt / ZeroSSL)
+{$SERVER_NAME:localhost} {
+    # Automatic TLS: uses internal CA for localhost/IPs; provisions ACME certificates for public FQDNs
+
+    # Security Headers
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    # Request body limit
+    request_body {
+        max_size 50MB
+    }
+
+    # 1. API routes -> FastAPI Backend (WebSocket and streaming upgrade support)
+    handle /api/* {
+        reverse_proxy http://backend:8000 {
+            flush_interval -1
+            transport http {
+                dial_timeout 5s
+                response_header_timeout 60s
+            }
+        }
+    }
+
+    # 2. Health routes -> FastAPI Backend
+    handle /health/* {
+        reverse_proxy http://backend:8000
+    }
+
+    # 3. Swagger / OpenAPI documentation -> FastAPI Backend
+    handle /docs* {
+        reverse_proxy http://backend:8000
+    }
+    handle /openapi.json {
+        reverse_proxy http://backend:8000
+    }
+
+    # 4. Operator Dashboard static application (built SPA)
+    handle {
+        root * /srv/dashboard
+        file_server {
+            precompressed gzip zstd
+        }
+        try_files {path} /index.html
+    }
+}

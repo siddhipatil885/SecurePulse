@@ -137,6 +137,9 @@ async def edge_health() -> dict[str, object]:
         and bool(cameras)
         and all(camera["status"] == "online" for camera in cameras.values())
     )
+    inbox = getattr(main_module, "_mqtt_inbox_service", None)
+    inbox_metrics = inbox.metrics.to_dict() if inbox is not None else None
+
     return {
         "status": "ok" if edge_ok else "degraded",
         "mqtt": "connected" if mqtt_connected else "disconnected",
@@ -146,6 +149,7 @@ async def edge_health() -> dict[str, object]:
         "queue_capacity": queue.maxsize if queue is not None else settings.mqtt_event_queue_size,
         "queue_rejections": main_module._mqtt_queue_rejections,
         "processing_failures": main_module._mqtt_processing_failures,
+        "inbox": inbox_metrics,
         "last_event_at": getattr(adapter, "last_event_at", None).isoformat()
         if getattr(adapter, "last_event_at", None)
         else None,

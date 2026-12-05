@@ -17,7 +17,7 @@ def test_eta_uses_safe_fallback_when_speed_is_missing_or_stationary():
 @pytest.mark.asyncio
 async def test_pending_offer_never_projects_old_availability_location(factory):
     from datetime import datetime, timezone
-    from app.models import MarshalAvailability, Assignment
+    from app.models import MarshalAvailability, MarshalLocationHistory, Assignment
     from app.services.case_service import CaseService
     from tests.test_marshal import offer
     assignment_id = await offer(factory)
@@ -25,6 +25,8 @@ async def test_pending_offer_never_projects_old_availability_location(factory):
         availability = await session.get(MarshalAvailability, 1)
         availability.latitude = 18; availability.longitude = 73
         availability.location_updated_at = datetime.now(timezone.utc)
+        session.add(MarshalLocationHistory(assignment_id=assignment_id, property_id=1,
+            marshal_profile_id=1, latitude=18, longitude=73, recorded_at=datetime.now(timezone.utc)))
         await session.commit()
         detail = await CaseService(session).detail(1, 'camera', 1)
         assert detail.latest_assignment.responder_location is None
@@ -64,3 +66,27 @@ async def test_location_publisher_checks_assignment_access_and_rechecks_revocati
         await session.commit()
     await publisher.publish_marshal_location(1, assignment_id, {'latitude': 18})
     assert own.empty()
+
+
+@pytest.mark.asyncio
+async def test_device_capture_timestamp_rejects_delayed_points_and_preserves_fresh_fix(factory):
+    from datetime import datetime, timedelta, timezone
+    from app.api.marshal import LocationUpdate, update_location
+    from app.models import Assignment, MarshalAvailability, User
+    from app.core.exceptions import ApplicationError
+    from tests.test_marshal import offer
+    assignment_id = await offer(factory)
+    async with factory() as session:
+        assignment = await session.get(Assignment, assignment_id); assignment.status = "ACCEPTED"
+        await session.commit()
+        user = await session.get(User, 1)
+        for seconds in (60, -60):
+            with pytest.raises(ApplicationError) as error:
+                await update_location(assignment_id, LocationUpdate(latitude=18, longitude=73,
+                    captured_at=datetime.now(timezone.utc) - timedelta(seconds=seconds)), user, session)
+            assert error.value.code == "LOCATION_STALE"
+        captured = datetime.now(timezone.utc) - timedelta(seconds=10)
+        result = await update_location(assignment_id, LocationUpdate(latitude=18, longitude=73, captured_at=captured), user, session)
+        assert result["updated_at"] == captured
+        point = await session.get(MarshalAvailability, 1)
+        assert point.location_updated_at.replace(tzinfo=timezone.utc) == captured

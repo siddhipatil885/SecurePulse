@@ -8,13 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dependencies import get_session, get_event_publisher
 from app.core.exceptions import ApplicationError
 from app.core.reporter_auth import get_reporter
-from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalAvailability, MarshalLocationHistory, MarshalProfile, Property, PropertyMembership, ReporterIncident, SecurityEvent, User
+from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalAvailability, MarshalLocationHistory, MarshalProfile, MarshalPropertyCapability, Property, PropertyMembership, ReporterIncident, SecurityEvent, User
 from app.repositories.dispatch import DispatchRepository
 from app.schemas.dispatch import (AssignmentProgress, AvailabilityUpdate, BroadcastOffer, DispatchOutcome,
     DispatchRequest, EligibleMarshal, OfferCreate, OfferResponse, OfferView, ReporterDispatchOutcome,
-    ResponderLocation, SupervisorReview, TeamOfferCreate)
+    MarshalCapabilitiesUpdate, ResponderLocation, SupervisorReview, TeamOfferCreate)
 from app.services.dispatch_service import DispatchService
-from app.services.location import MIN_MOVING_SPEED_MPS, distance_metres, estimate_eta_seconds
+from app.services.location import arrival_estimate
 
 router = APIRouter(prefix="/dispatch", tags=["dispatch"])
 
@@ -119,14 +119,54 @@ async def can_view_assignment_location(principal, property_id, assignment_id, se
 
 
 @router.get("/eligible-marshals", response_model=list[EligibleMarshal])
-async def eligible_marshals(property_id: int = Query(ge=1), user: User = Depends(get_reporter),
+async def eligible_marshals(property_id: int = Query(ge=1), required_capabilities: list[str] = Query(default=[]), user: User = Depends(get_reporter),
                              session: AsyncSession = Depends(get_session)):
     await require_role(session, user.id, property_id, {"owner", "dispatcher"})
+    required = set(value.strip().upper() for value in required_capabilities)
     profiles = await DispatchRepository(session).eligible_marshals(
-        property_id, datetime.now(timezone.utc) - timedelta(minutes=5))
+        property_id, datetime.now(timezone.utc) - timedelta(minutes=5), required_capabilities=required)
     users = {item.id: item for item in (await session.scalars(select(User).where(User.id.in_([p.user_id for p in profiles])))).all()}
+    capabilities = {}
+    if profiles:
+        rows = (await session.execute(select(MarshalPropertyCapability.marshal_profile_id,
+            MarshalPropertyCapability.capability).where(MarshalPropertyCapability.property_id == property_id,
+            MarshalPropertyCapability.marshal_profile_id.in_([p.id for p in profiles])))).all()
+        for profile_id, capability in rows:
+            capabilities.setdefault(profile_id, []).append(capability)
     return [EligibleMarshal(id=p.id, user_id=p.user_id, service_area=p.service_area,
-                            capacity=p.capacity, name=users[p.user_id].display_name) for p in profiles]
+                            capacity=p.capacity, name=users[p.user_id].display_name,
+                            capabilities=sorted(capabilities.get(p.id, []))) for p in profiles]
+
+
+@router.put('/marshals/{marshal_profile_id}/capabilities')
+async def set_marshal_capabilities(marshal_profile_id: int, body: MarshalCapabilitiesUpdate,
+        property_id: int = Query(ge=1), user: User = Depends(get_reporter),
+        session: AsyncSession = Depends(get_session)):
+    """Property operators certify the capabilities this marshal may use here."""
+    await require_role(session, user.id, property_id, {'owner', 'dispatcher'})
+    profile = await session.scalar(select(MarshalProfile).where(
+        MarshalProfile.id == marshal_profile_id, MarshalProfile.active.is_(True)).with_for_update())
+    authorized = profile is not None and await session.scalar(select(PropertyMembership.id).join(
+        User, User.id == PropertyMembership.user_id).where(
+        PropertyMembership.user_id == profile.user_id, PropertyMembership.property_id == property_id,
+        PropertyMembership.active.is_(True), PropertyMembership.role == 'marshal',
+        User.active.is_(True))) is not None
+    if not authorized:
+        raise ApplicationError('MARSHAL_NOT_COVERING_PROPERTY', 'Marshal is not active for this property.', 404)
+    await session.execute(delete(MarshalPropertyCapability).where(
+        MarshalPropertyCapability.marshal_profile_id == marshal_profile_id,
+        MarshalPropertyCapability.property_id == property_id))
+    session.add_all([MarshalPropertyCapability(marshal_profile_id=marshal_profile_id,
+        property_id=property_id, capability=value, assigned_by=f'reporter:{user.id}')
+        for value in body.capabilities])
+    session.add(AuditRecord(property_id=property_id, actor_subject=f'reporter:{user.id}',
+        action='MARSHAL_CAPABILITIES_UPDATED', resource_type='marshal_profile',
+        resource_id=str(marshal_profile_id), correlation_id=hashlib.sha256(
+            f'{user.id}:{property_id}:{marshal_profile_id}:{body.capabilities}'.encode()).hexdigest(),
+        details={'capabilities': body.capabilities}))
+    await session.commit()
+    return {'marshal_profile_id': marshal_profile_id, 'property_id': property_id,
+            'capabilities': body.capabilities}
 
 
 @router.get('/assignment', response_model=OfferView | None)
@@ -149,10 +189,14 @@ async def current_assignment(property_id: int = Query(ge=1), incident_id: int | 
     response = OfferView.model_validate(assignment)
     if assignment.status not in {'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW'}:
         return response
-    availability = await session.get(MarshalAvailability, assignment.marshal_profile_id)
-    if not availability or availability.latitude is None or availability.longitude is None or not availability.location_updated_at:
+    point = await session.scalar(select(MarshalLocationHistory).where(
+        MarshalLocationHistory.assignment_id == assignment.id,
+        MarshalLocationHistory.property_id == property_id,
+        MarshalLocationHistory.recorded_at >= datetime.now(timezone.utc) - timedelta(minutes=2),
+    ).order_by(MarshalLocationHistory.recorded_at.desc(), MarshalLocationHistory.id.desc()).limit(1))
+    if not point:
         return response
-    location_time = availability.location_updated_at
+    location_time = point.recorded_at
     if location_time.tzinfo is None:
         location_time = location_time.replace(tzinfo=timezone.utc)
     if location_time < datetime.now(timezone.utc) - timedelta(minutes=2):
@@ -160,19 +204,17 @@ async def current_assignment(property_id: int = Query(ge=1), incident_id: int | 
     destination = await session.get(model, source_id)
     target_lat = getattr(destination, 'latitude', None)
     target_lon = getattr(destination, 'longitude', None)
+    if target_lat is None or target_lon is None:
+        shop = await session.get(Property, property_id)
+        target_lat, target_lon = shop.latitude, shop.longitude
     eta_fields = {}
     if target_lat is not None and target_lon is not None:
-        distance = distance_metres(availability.latitude, availability.longitude, target_lat, target_lon)
-        eta_fields = {
-            'distance_m': round(distance, 1),
-            'eta_seconds': estimate_eta_seconds(distance, availability.location_speed_mps),
-            'eta_source': 'gps_speed' if availability.location_speed_mps is not None
-                and availability.location_speed_mps >= MIN_MOVING_SPEED_MPS else 'urban_fallback',
-        }
+        eta_fields = await arrival_estimate(point.latitude, point.longitude,
+            target_lat, target_lon, point.speed_mps, location_time, point.accuracy_m)
     response.responder_location = ResponderLocation(
-        latitude=availability.latitude, longitude=availability.longitude,
-        accuracy_m=availability.location_accuracy_m, heading=availability.location_heading,
-        speed_mps=availability.location_speed_mps, updated_at=location_time, **eta_fields)
+        latitude=point.latitude, longitude=point.longitude,
+        accuracy_m=point.accuracy_m, heading=point.heading,
+        speed_mps=point.speed_mps, updated_at=location_time, **eta_fields)
     return response
 
 
@@ -208,7 +250,7 @@ async def update_availability(body: AvailabilityUpdate, user: User = Depends(get
                               session: AsyncSession = Depends(get_session)):
     await require_role(session, user.id, body.property_id, {"marshal"})
     profile = await session.scalar(select(MarshalProfile).where(MarshalProfile.user_id == user.id,
-        MarshalProfile.property_id == body.property_id).with_for_update())
+        MarshalProfile.active.is_(True)).with_for_update())
     if profile is None:
         raise ApplicationError("FORBIDDEN", "No marshal profile exists for this property.", 403)
     if (body.on_duty or body.available) and profile.verification_status != 'APPROVED':
@@ -231,7 +273,7 @@ async def create_offer(body: OfferCreate, user: User = Depends(get_reporter),
         reporter_incident_id=body.reporter_incident_id,
         property_id=body.property_id, marshal_profile_id=body.marshal_profile_id,
         expires_in_seconds=body.expires_in_seconds, idempotency_key=body.idempotency_key,
-        actor_subject=f"reporter:{user.id}")
+        actor_subject=f"reporter:{user.id}", required_capabilities=set(body.required_capabilities))
     await session.commit()
     await publish_assignment_update(offer)
     return offer
@@ -250,7 +292,7 @@ async def broadcast_offers(body: BroadcastOffer, user: User = Depends(get_report
     if any(value <= 0 for value in ids):
         raise ApplicationError('INVALID_MARSHAL', 'Select valid responders.', 422)
     # Bind the entire selected set to the request key; all offers commit together.
-    fingerprint = hashlib.sha256(f'{body.property_id}:{body.incident_id}:{body.reporter_incident_id}:{ids}:{body.expires_in_seconds}'.encode()).hexdigest()[:20]
+    fingerprint = hashlib.sha256(f'{body.property_id}:{body.incident_id}:{body.reporter_incident_id}:{ids}:{body.expires_in_seconds}:{sorted(body.required_capabilities)}'.encode()).hexdigest()[:20]
     prefix = 'broadcast:' + hashlib.sha256(f'{user.id}:{body.property_id}:{body.idempotency_key}'.encode()).hexdigest()[:32]
     existing = (await session.scalars(select(Assignment).where(Assignment.idempotency_key.like(prefix + ':%')))).all()
     if existing and any(f':{fingerprint}:' not in item.idempotency_key for item in existing):
@@ -260,7 +302,8 @@ async def broadcast_offers(body: BroadcastOffer, user: User = Depends(get_report
     for profile_id in ids:
         offers.append(await service.create_offer(incident_id=body.incident_id, reporter_incident_id=body.reporter_incident_id,
             property_id=body.property_id, marshal_profile_id=profile_id, expires_in_seconds=body.expires_in_seconds,
-            idempotency_key=f'{prefix}:{fingerprint}:{profile_id}', actor_subject=f'reporter:{user.id}', broadcast=True))
+            idempotency_key=f'{prefix}:{fingerprint}:{profile_id}', actor_subject=f'reporter:{user.id}', broadcast=True,
+            required_capabilities=set(body.required_capabilities)))
     await session.commit()
     for offer in offers:
         await publish_assignment_update(offer)
@@ -284,6 +327,7 @@ async def create_team_offers(body: TeamOfferCreate, user: User = Depends(get_rep
         expires_in_seconds=body.expires_in_seconds,
         idempotency_key=request_key,
         actor_subject=f'reporter:{user.id}',
+        required_capabilities=set(body.required_capabilities),
     )
     await session.commit()
     for offer in offers:
@@ -298,7 +342,8 @@ async def dispatch_next_marshal(incident_id: int, body: DispatchRequest,
     await require_role(session, user.id, body.property_id, {"owner", "dispatcher"})
     offer = await DispatchService(session).dispatch_next(incident_id=incident_id,
         property_id=body.property_id, expires_in_seconds=body.expires_in_seconds,
-        actor_subject=f"reporter:{user.id}", correlation_id=body.correlation_id)
+        actor_subject=f"reporter:{user.id}", correlation_id=body.correlation_id,
+        required_capabilities=set(body.required_capabilities))
     await session.commit()
     if offer is None:
         return DispatchOutcome(status="ESCALATED", incident_id=incident_id,
@@ -318,6 +363,7 @@ async def dispatch_reporter_incident(reporter_incident_id: int, body: DispatchRe
         expires_in_seconds=body.expires_in_seconds,
         actor_subject=f'reporter:{user.id}',
         correlation_id=body.correlation_id,
+        required_capabilities=set(body.required_capabilities),
     )
     await session.commit()
     if offer is None:

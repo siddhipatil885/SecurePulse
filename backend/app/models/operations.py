@@ -158,6 +158,20 @@ class MarshalAvailability(Base):
     location_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class MarshalPropertyCapability(Base):
+    """Property-scoped capabilities certified by that property's operators."""
+    __tablename__ = "marshal_property_capabilities"
+    __table_args__ = (UniqueConstraint("marshal_profile_id", "property_id", "capability", name="uq_marshal_property_capability"),
+                      Index("ix_marshal_property_capabilities_property", "property_id", "capability"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    marshal_profile_id: Mapped[int] = mapped_column(ForeignKey("marshal_profiles.id", ondelete="CASCADE"), nullable=False)
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), nullable=False)
+    capability: Mapped[str] = mapped_column(String(64), nullable=False)
+    assigned_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class Assignment(Base):
     __tablename__ = "assignments"
     __table_args__ = (
@@ -191,6 +205,7 @@ class Assignment(Base):
     marshal_profile_id: Mapped[int] = mapped_column(ForeignKey("marshal_profiles.id"), nullable=False)
     team_key: Mapped[str | None] = mapped_column(String(64))
     team_role: Mapped[str | None] = mapped_column(String(80))
+    required_capabilities: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     offered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

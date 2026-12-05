@@ -93,6 +93,16 @@ async def test_registration_creates_only_own_property_and_cookie_session(site):
         assert await session.scalar(select(func.count()).select_from(PropertyMembership).where(PropertyMembership.user_id == user.id)) == 1
 
 
+async def test_language_preference_updates_and_is_returned_for_the_session(site):
+    client, _, _ = site
+    await login(client)
+    changed = await client.put(ROOT + "/auth/language", json={"language": "mr"})
+    assert changed.status_code == 200
+    assert changed.json()["preferred_language"] == "mr"
+    assert (await client.get(ROOT + "/auth/session")).json()["preferred_language"] == "mr"
+    assert (await client.put(ROOT + "/auth/language", json={"language": "fr"})).status_code == 422
+
+
 @pytest.mark.parametrize("changes", [{"password": "short123"}, {"password": "nonumericpassword"},
                                      {"full_name": "  "}, {"name": "  "}, {"address": " "}, {"email": "invalid"}])
 async def test_registration_validates_required_details_without_echoing_password(site, changes):

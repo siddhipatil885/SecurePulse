@@ -1,4 +1,4 @@
-import { Text } from 'react-native';
+import { LocalizedText as Text } from '../localization';
 import { useCameras, useEvents } from '../api/queries';
 import { useAuth } from '../auth/AuthProvider';
 import { Screen } from '../components/Screen';

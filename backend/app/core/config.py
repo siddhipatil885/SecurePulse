@@ -18,8 +18,10 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    routing_base_url: str = Field(default="", validation_alias="ROUTING_BASE_URL")
+    routing_timeout_seconds: float = Field(default=2.0, gt=0, le=10, validation_alias="ROUTING_TIMEOUT_SECONDS")
     app_name: str = Field(default="EDI-SecurePulse", validation_alias="APP_NAME")
-    app_env: Literal["development", "production"] = Field(
+    app_env: Literal["development", "staging", "production"] = Field(
         default="development", validation_alias="APP_ENV"
     )
     host: str = Field(default="0.0.0.0", validation_alias="HOST")
@@ -89,11 +91,16 @@ class Settings(BaseSettings):
     mutation_rate_limit_per_minute: int = Field(
         default=30, ge=1, validation_alias="MUTATION_RATE_LIMIT_PER_MINUTE"
     )
+    sos_rate_signal_per_minute: int = Field(
+        default=5, ge=1, validation_alias="SOS_RATE_SIGNAL_PER_MINUTE"
+    )
     jwt_secret: str = Field(default="", validation_alias="JWT_SECRET")
     jwt_algorithm: Literal["HS256", "HS384", "HS512"] = Field(
         default="HS256", validation_alias="JWT_ALGORITHM"
     )
     jwt_issuer: str | None = Field(default=None, validation_alias="JWT_ISSUER")
+    notification_webhook_url: str = Field(default="", validation_alias="NOTIFICATION_WEBHOOK_URL")
+    notification_webhook_token: str = Field(default="", validation_alias="NOTIFICATION_WEBHOOK_TOKEN")
     mqtt_host: str = Field(default="localhost", validation_alias="MQTT_HOST")
     mqtt_port: int = Field(default=1883, ge=1, le=65535, validation_alias="MQTT_PORT")
     mqtt_username: str | None = Field(default=None, validation_alias="MQTT_USERNAME")
@@ -113,6 +120,27 @@ class Settings(BaseSettings):
     mqtt_reconnect_max_delay: int = Field(
         default=30, ge=1, validation_alias="MQTT_RECONNECT_MAX_DELAY"
     )
+    mqtt_qos: int = Field(default=1, ge=0, le=2, validation_alias="MQTT_QOS")
+    mqtt_clean_session: bool = Field(default=False, validation_alias="MQTT_CLEAN_SESSION")
+    mqtt_manual_ack: bool = Field(default=True, validation_alias="MQTT_MANUAL_ACK")
+    mqtt_inbox_max_retries: int = Field(
+        default=5, ge=1, le=50, validation_alias="MQTT_INBOX_MAX_RETRIES"
+    )
+    mqtt_inbox_retry_base_delay: float = Field(
+        default=1.0, ge=0.1, validation_alias="MQTT_INBOX_RETRY_BASE_DELAY"
+    )
+    mqtt_inbox_retry_max_delay: float = Field(
+        default=60.0, ge=1.0, validation_alias="MQTT_INBOX_RETRY_MAX_DELAY"
+    )
+    mqtt_inbox_batch_size: int = Field(
+        default=50, ge=1, le=500, validation_alias="MQTT_INBOX_BATCH_SIZE"
+    )
+    mqtt_inbox_poll_interval_seconds: float = Field(
+        default=0.5, ge=0.05, validation_alias="MQTT_INBOX_POLL_INTERVAL_SECONDS"
+    )
+    mqtt_inbox_lease_timeout_seconds: int = Field(
+        default=300, ge=10, le=86400, validation_alias="MQTT_INBOX_LEASE_TIMEOUT_SECONDS"
+    )
     frigate_event_cooldown_seconds: float = Field(
         default=30.0, ge=0, validation_alias="FRIGATE_EVENT_COOLDOWN_SECONDS"
     )
@@ -125,6 +153,28 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
     frame_width: int = Field(default=1280, gt=0, validation_alias="FRAME_WIDTH")
     frame_height: int = Field(default=720, gt=0, validation_alias="FRAME_HEIGHT")
+    camera_credential_key: str = Field(
+        default="", validation_alias="CAMERA_CREDENTIAL_KEY", repr=False
+    )
+    camera_discovery_allowed_cidrs: str = Field(
+        default="192.168.0.0/16,10.0.0.0/8,172.16.0.0/12",
+        validation_alias="CAMERA_DISCOVERY_ALLOWED_CIDRS",
+    )
+    frigate_config_path: str = Field(
+        default="", validation_alias="FRIGATE_CONFIG_PATH"
+    )
+    frigate_auto_reload: bool = Field(
+        default=False, validation_alias="FRIGATE_AUTO_RELOAD"
+    )
+    webrtc_ice_servers: str = Field(
+        default="", validation_alias="WEBRTC_ICE_SERVERS"
+    )
+    webrtc_turn_username: str = Field(
+        default="", validation_alias="WEBRTC_TURN_USERNAME", repr=False
+    )
+    webrtc_turn_credential: str = Field(
+        default="", validation_alias="WEBRTC_TURN_CREDENTIAL", repr=False
+    )
 
     @model_validator(mode="after")
     def validate_authentication_configuration(self) -> "Settings":
@@ -141,20 +191,20 @@ class Settings(BaseSettings):
             raise ValueError("MQTT_USERNAME and MQTT_PASSWORD must be configured together")
         if self.auth_enabled and len(self.jwt_secret) < 32:
             raise ValueError("JWT_SECRET must contain at least 32 characters when authentication is enabled")
-        if self.app_env == "production" and not self.auth_enabled:
-            raise ValueError("AUTH_ENABLED must be true in production")
-        if self.app_env == "production" and self.dispatch_notification_provider == "recording-fake":
+        if self.app_env in {"staging", "production"} and not self.auth_enabled:
+            raise ValueError("AUTH_ENABLED must be true in staging and production")
+        if self.app_env in {"staging", "production"} and self.dispatch_notification_provider == "recording-fake":
             raise ValueError("The recording fake notification provider is development-only")
         if self.dispatch_notification_provider == "routing" and (
             bool(self.twilio_account_sid) != bool(self.twilio_auth_token)
         ):
             raise ValueError("TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN must be configured together")
-        if self.app_env == "production" and not self.database_url:
-            raise ValueError("DATABASE_URL must be configured in production")
+        if self.app_env in {"staging", "production"} and not self.database_url:
+            raise ValueError("DATABASE_URL must be configured in staging and production")
         if not self.parsed_cors_origins:
             raise ValueError("CORS_ORIGINS must contain at least one origin")
-        if self.app_env == "production" and "*" in self.parsed_cors_origins:
-            raise ValueError("Wildcard CORS origins are not allowed in production")
+        if self.app_env in {"staging", "production"} and "*" in self.parsed_cors_origins:
+            raise ValueError("Wildcard CORS origins are not allowed in staging or production")
         return self
 
     @property

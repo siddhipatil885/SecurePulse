@@ -1,10 +1,18 @@
 """Camera database access."""
 
-from sqlalchemy import select
+from __future__ import annotations
+
+from datetime import datetime
+
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.alert import Alert
 from app.models.camera import Camera
 from app.models.camera_operations import CameraHealthObservation
+from app.models.operations import SourceEventReceipt
+from app.models.security_event import SecurityEvent
+from app.models.track import Track
 
 
 class CameraRepository:
@@ -81,3 +89,36 @@ class CameraRepository:
             statement = statement.limit(limit)
         rows = (await self.session.execute(self._with_latest_health(statement))).all()
         return [self._attach_health(row) for row in rows]
+
+    async def create(self, camera: Camera) -> Camera:
+        self.session.add(camera)
+        await self.session.flush()
+        return camera
+
+    async def latest_detection_timestamps(self, camera_ids: list[int]) -> dict[int, datetime]:
+        if not camera_ids:
+            return {}
+        rows = (
+            await self.session.execute(
+                select(SecurityEvent.camera_id, func.max(SecurityEvent.timestamp))
+                .where(SecurityEvent.camera_id.in_(camera_ids))
+                .group_by(SecurityEvent.camera_id)
+            )
+        ).all()
+        return {int(camera_id): observed for camera_id, observed in rows if observed is not None}
+
+    async def delete(self, camera: Camera) -> None:
+        # Clean up non-cascading references before deleting the camera row.
+        await self.session.execute(
+            update(SourceEventReceipt).where(SourceEventReceipt.camera_id == camera.id).values(camera_id=None)
+        )
+        await self.session.execute(delete(Alert).where(Alert.camera_id == camera.id))
+        await self.session.execute(delete(Track).where(Track.camera_id == camera.id))
+        await self.session.delete(camera)
+        await self.session.flush()
+
+    async def commit(self) -> None:
+        await self.session.commit()
+
+    async def rollback(self) -> None:
+        await self.session.rollback()

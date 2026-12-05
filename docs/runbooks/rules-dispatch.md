@@ -23,9 +23,10 @@
   or timed out on that incident. After three offers or when none are eligible,
   the incident moves to `ESCALATED` and a dispatcher intent is queued.
 - Marshal actions require the targeted marshal account and current assignment
-  version: accept/decline, then progress through `EN_ROUTE`, `ON_SCENE`, and
-  `COMPLETED`. Completion resolves the incident and writes assignment and
-  incident history.
+  version: accept/decline, then progress through `EN_ROUTE`, `ON_SCENE`,
+  `INVESTIGATING` and `PENDING_REVIEW` with an investigation summary. An owner
+  or dispatcher approves closure through the review endpoint, which records
+  `COMPLETED`, resolves the incident and writes assignment/incident history.
 - Owners can use `POST /dispatch/offers/broadcast` with selected marshal profile
   IDs to create simultaneous invitations. First acceptance wins under a source
   incident row lock; remaining invitations are cancelled. Migration `0019` keeps

@@ -186,6 +186,7 @@ class EventProcessor:
                         )
                     receipt.security_event = incident
                     await self.event_repository.create_receipt(receipt)
+                    await self._persist_available_evidence(incident, detection, track)
                     await self.session.commit()
                     if escalated and self.publisher is not None:
                         try:
@@ -215,6 +216,7 @@ class EventProcessor:
 
                 receipt.security_event = existing
                 await self.event_repository.create_receipt(receipt)
+                await self._persist_available_evidence(existing, detection, track)
                 if existing.status != previous_status:
                     await self._add(
                         IncidentStatusHistory(
@@ -270,28 +272,12 @@ class EventProcessor:
         event = self._build_event(detection, camera, decision, track)
         if decision is not None:
             event.incident_key = self._incident_key(detection, decision, track)
-        snapshot_url = None
-        if detection.metadata.get("has_snapshot"):
-            snapshot_url = f"/api/v1/frigate/cameras/{camera.frigate_camera_name}/snapshot"
-            event.event_metadata = {**event.event_metadata, "snapshot_url": snapshot_url}
         try:
             await self.event_repository.create(event)
             receipt.security_event = event
             await self.event_repository.create_receipt(receipt)
             await self._add_initial_incident_records(event, detection, lifecycle, revision)
-            if detection.metadata.get("has_snapshot"):
-                await self._add(
-                    Evidence(
-                        event_id=event.id,
-                        type="SNAPSHOT",
-                        file_path=snapshot_url or "",
-                        timestamp=detection.timestamp,
-                        evidence_metadata={
-                            "bounding_box": track.bbox if track else None,
-                            "face_visible": track.face_visible if track else None,
-                        },
-                    )
-                )
+            await self._persist_available_evidence(event, detection, track)
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._add(
                     Alert(
@@ -324,6 +310,21 @@ class EventProcessor:
             },
         )
         return EventProcessResult(event=event, duplicate=False)
+
+    async def _persist_available_evidence(self, event, detection, track) -> None:
+        available = [kind for kind, flag in (("SNAPSHOT", "has_snapshot"), ("CLIP", "has_clip"))
+                     if detection.metadata.get(flag)]
+        if not available:
+            return
+        existing_types = await self.event_repository.evidence_types(event.id)
+        for kind in available:
+            if kind not in existing_types:
+                await self._add(Evidence(event_id=event.id, type=kind,
+                    file_path=f"frigate://events/{detection.source_event_id}/{kind.lower()}",
+                    timestamp=detection.timestamp, evidence_metadata={
+                        "bounding_box": track.bbox if track else None,
+                        "face_visible": track.face_visible if track else None,
+                    }))
 
     async def _persist_track(self, track: TrackedPerson, camera_id: int) -> None:
         """Upsert the anonymous live projection without storing biometric data."""

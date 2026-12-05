@@ -37,6 +37,8 @@ async def test_ticket_waits_for_receipt_without_duplicate_send(factory):
         if request.url.path.endswith('/send'):
             data = json.loads(request.content)
             assert data[0]['data']['user_id'] == 1 and data[0]['data']['kind'] == 'reporter_incident'
+            assert data[0]['data']['route'] == '/incidents/1'
+            assert data[0]['data']['notification_type'] == 'incident_update'
             assert 'address' not in request.content.decode()
             return httpx.Response(200, json={'data': [{'status': 'ok', 'id': 'ticket-1'}]})
         return httpx.Response(200, json={'data': {'ticket-1': {'status': 'ok'}}})
@@ -51,6 +53,49 @@ async def test_ticket_waits_for_receipt_without_duplicate_send(factory):
         receipt = await session.scalar(select(NotificationAttempt))
         assert 'ExpoPushToken' not in str(receipt.response_metadata)
     assert sum(p.endswith('/send') for p in calls) == 1
+
+
+def test_emergency_push_copy_is_localized_and_falls_back_to_english():
+    hindi = ExpoPushWorker.copy_for('marshal_assignment', 'Main Street Shop', 42, 'hi')
+    marathi = ExpoPushWorker.copy_for('emergency_sos', 'Main Street Shop', None, 'mr')
+    fallback = ExpoPushWorker.copy_for('incident_closed', 'Main Street Shop', None, 'fr')
+    assert hindi[0] == 'नया आपातकालीन असाइनमेंट' and '#42' in hindi[1]
+    assert marathi[0] == 'आपत्कालीन SOS मिळाला' and 'Main Street Shop' in marathi[1]
+    assert fallback[0] == 'Incident closed'
+
+
+@pytest.mark.asyncio
+async def test_emergency_sos_uses_high_priority_private_incident_route(factory):
+    row_id = await seed(factory)
+    async with factory() as session:
+        row = await session.get(NotificationOutbox, row_id)
+        row.kind = 'SOS_RECEIVED'
+        row.payload = {'reporter_incident_id': 1, 'priority': 'CRITICAL'}
+        await session.commit()
+    messages = []
+    def handler(request):
+        if request.url.path.endswith('/send'):
+            messages.extend(json.loads(request.content))
+            return httpx.Response(200, json={'data': [{'status': 'ok', 'id': 'sos-ticket'}]})
+        return httpx.Response(200, json={'data': {'sos-ticket': {'status': 'ok'}}})
+    await ExpoPushWorker(factory, transport=httpx.MockTransport(handler)).run_once()
+    message = messages[0]
+    assert message['priority'] == 'high'
+    assert message['channelId'] == 'emergency-alerts'
+    assert message['data']['notification_type'] == 'emergency_sos'
+    assert message['data']['route'] == '/incidents/1'
+    assert message['data']['notification_id'] == row_id
+    assert 'address' not in json.dumps(message)
+
+
+def test_supported_notification_types_and_safe_copy():
+    assert ExpoPushWorker.notification_type('ASSIGNMENT_EN_ROUTE', {}) == 'marshal_en_route'
+    assert ExpoPushWorker.notification_type('ASSIGNMENT_ON_SCENE', {}) == 'marshal_arrived'
+    assert ExpoPushWorker.notification_type('DISPATCH_ESCALATION_REQUIRED', {}) == 'escalation'
+    assert ExpoPushWorker.notification_type('CASE_STATUS_CHANGED', {'status': 'CLOSED'}) == 'incident_closed'
+    title, body = ExpoPushWorker.copy_for('emergency_sos', 'North Shop', None)
+    assert title == 'Emergency SOS received'
+    assert 'North Shop' in body and 'address' not in body.lower()
 
 
 @pytest.mark.asyncio
