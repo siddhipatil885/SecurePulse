@@ -24,6 +24,7 @@ export function LoginScreen() {
     finally { setBusy(false); setPassword(''); }
   }
   return <Screen>
+    <Text style={ui.eyebrow}>SECUREPULSE / PROPERTY SECURITY</Text>
     <LanguagePicker />
     <Text style={ui.title}>Welcome back</Text>
     <Notice>Sign in to review your property's security alerts.</Notice>

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { LayoutDashboard, ClipboardList, Camera as CameraIcon, ShieldCheck } from 'lucide-react';
 import Header from './Header';
 import SOSPanel from './SOSPanel';
 import CameraMonitor from './CameraMonitor';
@@ -132,9 +133,19 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
 
   return (
     <div className="dashboard-container">
+      <a className="skip-link" href="#workspace-content">Skip to workspace</a>
       <Header status={systemStatus} />
+      <aside className="workspace-rail"><span className="rail-label">WORKSPACE</span>
+        <nav aria-label="Workspace navigation">
+          <button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}><LayoutDashboard size={20} aria-hidden="true" />Overview</button>
+          <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}><ClipboardList size={20} aria-hidden="true" />Incident desk<span className="rail-count">{overview.total_incidents}</span></button>
+          {property.role !== 'reporter' && <button onClick={() => { setView('monitoring'); setShowOnboarding(true); }}><CameraIcon size={20} aria-hidden="true" />Set up cameras</button>}
+        </nav><div className="rail-footer"><ShieldCheck size={22} aria-hidden="true" /><strong>Connected response</strong><p>Monitor. Review. Respond.</p></div>
+      </aside>
       
-      <main className="dashboard-main">
+      <main className="dashboard-main" id="workspace-content" tabIndex={-1}>
+        <div className="workspace-heading"><div><p className="section-eyebrow">PROPERTY OPERATIONS</p><h2>{view === 'monitoring' ? 'Your security, in focus.' : 'Every incident. One workspace.'}</h2><p> {view === 'monitoring' ? 'Live cameras, security alerts, and response activity.' : 'Review evidence and coordinate the next response.'}</p></div></div>
+        <SecuritySummary status={systemStatus} />
         <SOSPanel key={property.id} property={property} onChanged={() => setRevision(value => value + 1)} />
         <nav className="workspace-tabs" aria-label={t('Dashboard views', language)}><button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}>{t('Live monitoring', language)}</button>
           <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}>{t('Incidents', language)} ({overview.total_incidents})</button>
@@ -184,7 +195,6 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         </div>
         
         <div className="dashboard-right-sidebar">
-          <SecuritySummary status={systemStatus} />
           <ActiveAlerts alerts={alerts} onSelect={id => { setSelectedIncident(id); setView('incidents'); }} />
           <RecentEvents events={events} onSelect={id => { setSelectedIncident(id); setView('incidents'); }} />
           <CameraStatus cameras={cameras} />

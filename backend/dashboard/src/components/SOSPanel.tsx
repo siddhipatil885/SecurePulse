@@ -40,9 +40,9 @@ export default function SOSPanel({ property, onChanged }: { property: PropertyAc
     setMessage('Evidence attached to SOS #' + receipt.id); evidenceKey.current = null; onChanged();
   }
   if (property.role !== 'owner') return null;
-  return <section className="incident-panel" aria-label={t('Emergency SOS', language)}>
-    <h2>{t('Emergency SOS', language)}</h2>
-    <p>{ready ? `${t('Requests urgent marshal dispatch to', language)} ${property.name} (${property.latitude}, ${property.longitude}).` : t('Use Edit shop location to save coordinates and enable SOS.', language)}</p>
+  return <section className="incident-panel emergency-sos" aria-label={t('Emergency SOS', language)}>
+    <div className="sos-copy"><h2>{t('Emergency SOS', language)}</h2>
+    <p>{ready ? `${t('Requests urgent marshal dispatch to', language)} ${property.name} (${property.latitude}, ${property.longitude}).` : t('Use Edit shop location to save coordinates and enable SOS.', language)}</p></div>
     <button disabled={busy || !ready} onClick={() => void run(sos)} style={{ background: '#9f2424', color: '#fff', minHeight: 54, fontWeight: 700 }}>SOS — dispatch to shop</button>
     {receipt && <div role="status"><p>{t('SOS received', language)} #{receipt.id}. {receipt.dispatch ? `${t('Dispatch status', language)}: ${t(receipt.dispatch.status, language)}.` : t('Escalated to dispatchers; no marshal is assigned yet.', language)}</p>
       <label>{t('Attach SOS evidence (JPG, PNG or MP4)', language)}<input type="file" accept="image/jpeg,image/png,video/mp4" disabled={busy} onChange={e => { const file = e.target.files?.[0]; if (file) void run(() => upload(file)); e.target.value = ''; }} /></label></div>}

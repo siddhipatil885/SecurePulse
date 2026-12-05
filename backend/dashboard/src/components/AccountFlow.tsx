@@ -71,7 +71,7 @@ export function AccountFlow({ onSignedIn, registrationEnabled, authEnabled, noti
     } catch (error) { setError(error instanceof Error ? error.message : 'Unable to sign in.'); }
     finally { setBusy(false); }
   }
-  return <main className="account-page"><section className="account-card">
+  return <main className="account-page account-entry"><aside className="account-intro"><div className="brand">SECUREPULSE / PROPERTY SECURITY</div><div><p className="section-eyebrow">A CLEARER VIEW. A COORDINATED RESPONSE.</p><h2>Stay connected.<br />Be prepared.</h2><p>One workspace for your cameras, security alerts, and the people responding on the ground.</p></div><div className="intro-steps"><span>01 / Monitor</span><span>02 / Review</span><span>03 / Respond</span></div></aside><section className="account-card">
     <LanguagePicker /><div className="brand">SECUREPULSE</div><h1>{t(mode === 'login' ? 'Welcome back' : step === 1 ? 'Create your account' : 'Tell us about your property', language)}</h1>
     <p>{t(mode === 'login' ? 'Sign in to monitor your properties and manage incidents.' : `Step ${step} of 2 · ${step === 1 ? 'Account details' : 'Property details'}`, language)}</p>
     {notice && <p role="status">{notice}</p>}

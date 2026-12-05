@@ -3,6 +3,7 @@ import { AppState, Pressable, Vibration, View } from 'react-native';
 import { LocalizedText as Text } from './localization';
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { SpeakEmergencyButton } from './localization';
+import { theme } from './theme';
 
 export function IncomingAlarm({ offerIds }: { offerIds: number[] }) {
   const player = useAudioPlayer(require('./assets/assignment-alarm.wav'));
@@ -26,11 +27,11 @@ export function IncomingAlarm({ offerIds }: { offerIds: number[] }) {
     return () => { active = false; player.pause(); Vibration.cancel(); };
   }, [audible, status.isLoaded, player]);
   if (!offerIds.length) return null;
-  return <View accessibilityLiveRegion="assertive" style={{ backgroundColor: '#FFF0E8', padding: 18, borderRadius: 18, gap: 10 }}>
-    <Text style={{ color: '#91371E', fontSize: 18, fontWeight: '800' }}>New response requested</Text>
+  return <View accessibilityLiveRegion="assertive" style={{ backgroundColor: '#FFF5DF', borderWidth: 1, borderColor: '#DDC493', padding: 20, borderRadius: 18, gap: 12 }}>
+    <Text style={{ color: '#785000', fontSize: 18, fontWeight: '800' }}>New response requested</Text>
     <Text>Acknowledging silences this phone's alarm; it does not accept the assignment. Accept or decline within 5 minutes. Another marshal may accept first.</Text>
     <SpeakEmergencyButton announcement="new_assignment" />
     {soundError && <Text>Audio could not start. Check your phone’s media volume.</Text>}
-    <Pressable accessibilityRole="button" accessibilityLabel={audible ? 'Acknowledge and silence assignment alarm' : 'Sound assignment alarm again'} onPress={() => setMuted(audible ? [...new Set([...muted, ...offerIds])] : [])} style={{ padding: 14, backgroundColor: '#FFF', borderRadius: 10 }}><Text style={{ fontWeight: '800' }}>{audible ? 'Acknowledge & silence' : 'Sound alert again'}</Text></Pressable>
+    <Pressable accessibilityRole="button" accessibilityLabel={audible ? 'Acknowledge and silence assignment alarm' : 'Sound assignment alarm again'} onPress={() => setMuted(audible ? [...new Set([...muted, ...offerIds])] : [])} style={({ pressed }) => ({ padding: 16, minHeight: 52, backgroundColor: theme.surface, borderRadius: 10, opacity: pressed ? .65 : 1 })}><Text style={{ fontWeight: '800' }}>{audible ? 'Acknowledge & silence' : 'Sound alert again'}</Text></Pressable>
   </View>;
 }

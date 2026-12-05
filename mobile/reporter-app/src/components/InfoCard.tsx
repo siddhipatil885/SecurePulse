@@ -1,4 +1,5 @@
 import { StyleSheet, View } from 'react-native';
+import { theme } from '../theme';
 import { LocalizedText as Text } from '../localization';
 
 interface InfoCardProps {
@@ -18,8 +19,8 @@ export function InfoCard({ label, value, detail }: InfoCardProps) {
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: '#ffffff', borderColor: '#e2e8f0', borderRadius: 12, borderWidth: 1, padding: 16 },
-  label: { color: '#64748b', fontSize: 13, fontWeight: '600', textTransform: 'uppercase' },
-  value: { color: '#0f172a', fontSize: 28, fontWeight: '800', marginTop: 6 },
-  detail: { color: '#64748b', fontSize: 13, marginTop: 4 },
+  card: { flexGrow: 1, flexBasis: '44%', minWidth: 140, backgroundColor: theme.surface, borderColor: theme.border, borderRadius: 16, borderWidth: 1, padding: 20 },
+  label: { color: theme.muted, fontSize: 13, fontWeight: '600', letterSpacing: 0.5 },
+  value: { color: theme.text, fontSize: 32, fontWeight: '800', marginTop: 6 },
+  detail: { color: theme.muted, fontSize: 13, marginTop: 4 },
 });
