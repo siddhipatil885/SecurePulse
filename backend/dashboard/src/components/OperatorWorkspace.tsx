@@ -8,6 +8,26 @@ import { t, useLanguage } from '../i18n';
 const message = (error: unknown) => error instanceof Error ? error.message : 'Unable to load incident data.';
 const date = (value: string) => new Date(value).toLocaleString();
 
+function ResponseGuidance({ detail, clock }: { detail: CaseDetail; clock: number }) {
+  const closed = ['CLOSED', 'RESOLVED', 'DISMISSED'].includes(detail.status);
+  const priority = detail.severity === 'CRITICAL' ? 'Urgent' : detail.severity === 'HIGH' ? 'High' : 'Standard';
+  const nextAction = closed ? 'Review the case timeline.' : detail.allowed_actions.includes('acknowledge')
+    ? detail.source === 'camera' ? 'Review the camera evidence and acknowledge the incident.' : 'Review the report and acknowledge the incident.'
+    : detail.dispatch_allowed ? 'Review the evidence and decide if a marshal is needed.'
+    : 'Review the case and any active assignment.';
+  const due = detail.acknowledgement_due_at ? Date.parse(detail.acknowledgement_due_at) : NaN;
+  const acknowledged = detail.acknowledged_at ? Date.parse(detail.acknowledged_at) : NaN;
+  return <aside aria-label="Response guidance">
+    <h3>Response guidance</h3>
+    <p><strong>{priority} priority.</strong> {nextAction}</p>
+    {Number.isFinite(due) && (Number.isFinite(acknowledged)
+      ? <p>Acknowledged {acknowledged > due ? 'after' : 'within'} the response target · {date(detail.acknowledged_at!)}</p>
+      : !closed && detail.allowed_actions.includes('acknowledge') && (clock > due
+        ? <p role="status"><strong>Acknowledgement overdue.</strong> Target was {date(detail.acknowledgement_due_at!)}.</p>
+        : <p>Acknowledgement due in {Math.max(0, Math.ceil((due - clock) / 1000))} seconds.</p>))}
+  </aside>;
+}
+
 function Pagination({ data, onPage, label }: { data: { page: number; page_size: number; total: number }; onPage: (page: number) => void; label: string }) {
   return <nav className="pagination" aria-label={`${label} pagination`}><button disabled={data.page <= 1} onClick={() => onPage(data.page - 1)}>Previous</button>
     <span>Page {data.page} of {Math.max(1, Math.ceil(data.total / data.page_size))}</span>
@@ -78,7 +98,7 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
     return ref.current.key;
   }
   /** Apply a versioned case or dispatch change and reload after success or conflict. */
-  async function mutate(kind: 'action' | 'offer' | 'cancel', event?: FormEvent) {
+  async function mutate(kind: 'action' | 'offer' | 'ranked' | 'cancel', event?: FormEvent) {
     event?.preventDefault();
     if (busy || !data) return;
     setBusy(true); setActionError(''); setSuccess('');
@@ -88,12 +108,19 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
         const result = await request<CaseDetail>(`${path}/commands`, { method: 'POST', body: JSON.stringify({ ...intent,
           correlation_id: requestKey(actionRequest, JSON.stringify(intent)) }) });
         setSuccess(`Incident updated to ${result.status}.`); setReason(''); actionRequest.current = null;
-      } else if (kind === 'offer') {
+      } else if (kind === 'offer' || kind === 'ranked') {
         if (!Number.isInteger(expiry) || expiry < 10 || expiry > 300) throw new Error('Choose an offer timeout between 10 and 300 seconds.');
-        const intent = { marshal_profile_id: Number(marshalId), expires_in_seconds: expiry, required_capabilities: [...requiredCapabilities].sort() };
-        await request(`${path}/offers`, { method: 'POST', body: JSON.stringify({ ...intent,
-          idempotency_key: requestKey(offerRequest, JSON.stringify(intent)) }) });
-        setSuccess('Assignment offered to the selected marshal.'); offerRequest.current = null;
+        const intent = { expires_in_seconds: expiry, required_capabilities: [...requiredCapabilities].sort(),
+          ...(kind === 'offer' ? { marshal_profile_id: Number(marshalId) } : {}) };
+        const target = kind === 'ranked' ? 'ranked-offer' : 'offers';
+        const outcome = await request<{ status: string; reason?: string }>(`${path}/${target}`, {
+          method: 'POST', body: JSON.stringify({ ...intent,
+            idempotency_key: requestKey(offerRequest, JSON.stringify({ target, intent })) }),
+        });
+        setSuccess(kind === 'ranked' && outcome.status === 'ESCALATED'
+          ? outcome.reason || 'No eligible marshal could be offered the assignment.'
+          : 'Assignment offered.');
+        offerRequest.current = null;
       } else {
         const assignment = data.detail.latest_assignment;
         if (!assignment) return;
@@ -155,6 +182,7 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
     {!data && !error && <p role="status">Loading incident…</p>}
     {error && <><p role="alert">{error}</p><button onClick={() => setRevision(value => value + 1)}>Retry details</button></>}
     {detail && data && !error && <>
+      <ResponseGuidance detail={detail} clock={clock} />
       <dl><dt>Reference</dt><dd>{detail.key}</dd>{detail.source === 'reporter' && <><dt>Property</dt><dd>{detail.property_name || `Property #${detail.property_id}`}{detail.property_address ? ` · ${detail.property_address}` : ''}</dd></>}<dt>Type</dt><dd>{detail.incident_type.replaceAll('_', ' ')}</dd>
         <dt>Status</dt><dd>{detail.status}</dd><dt>Severity</dt><dd>{detail.severity || 'Not assigned'}</dd>
         <dt>Reported</dt><dd>{date(detail.occurred_at)}</dd><dt>Location</dt><dd>{detail.location.address || 'Address not provided'}</dd>
@@ -227,6 +255,9 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
         </select></label><label>Offer timeout (seconds)<input aria-label="Offer timeout (seconds)" required type="number" min={10} max={300} step={1} value={expiry} onChange={e => setExpiry(Number(e.target.value))} /></label>
         {dispatchMarshals.length === 0 && <p role="status">No available marshal has all selected capabilities.</p>}
         <button disabled={busy || !marshalId || !dispatchMarshals.some(item => String(item.id) === marshalId)} type="submit">Offer assignment</button>
+        {detail.source === 'camera' && ['ACKNOWLEDGED', 'ESCALATED', 'DISPATCHING'].includes(detail.source_status) &&
+          detail.location.latitude !== null && detail.location.longitude !== null &&
+          <button type="button" disabled={busy} onClick={() => void mutate('ranked')}>Offer to best available marshal</button>}
       </fieldset></form> : <p>No eligible marshal is currently available. Availability must be current and capacity free.</p>)}
       <h3>History</h3>{data.timeline.items.length ? <ol className="history-list">{data.timeline.items.map(item => <li key={item.key}>
         <strong>{item.previous_status ? `${item.previous_status} → ` : ''}{item.status}</strong>

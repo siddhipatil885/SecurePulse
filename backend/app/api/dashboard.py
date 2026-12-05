@@ -23,6 +23,8 @@ from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.reporter_auth import get_reporter, hash_password, issue_token, require_reporter_auth_enabled
 from app.database.database import get_session_factory
 from app.models import Property, PropertyMembership, User, SecurityEvent
+from app.models.camera import Camera
+from app.models.mqtt_inbox import MQTTEventInbox
 from app.schemas.camera import (
     CameraDeleteResponse,
     CameraDiscoveryRequest,
@@ -40,7 +42,10 @@ from app.schemas.reporter import LoginRequest, LanguagePreferenceUpdate
 from app.services.camera_service import CameraService
 from app.services.event_service import EventService
 from app.services.incident_service import IncidentService
+from app.services.incident_replay import ReplayRequest, ReplayResult, compare_detections, sample_detections
+from app.security.adapters.frigate import FrigateDetectionAdapter
 from app.integrations.neon_auth import NeonAuth
+from app.integrations.frigate import FrigateEventParser
 
 COOKIE = "securepulse_dashboard"
 COOKIE_PATH = "/api/v1/dashboard"
@@ -402,6 +407,40 @@ async def delete_property_camera(
     return await service.remove_camera(
         camera_id, property_ids=principal.property_ids, remove_from_frigate=remove_from_frigate
     )
+
+
+@router.post("/properties/{property_id}/incident-replay", response_model=ReplayResult)
+async def incident_replay(
+    property_id: int, body: ReplayRequest, principal: Principal = Depends(property_access),
+    session: AsyncSession = Depends(get_session),
+) -> ReplayResult:
+    """Evaluate recent camera observations without updating live state."""
+    if "write" not in principal.scopes:
+        raise ApplicationError("FORBIDDEN", "Operator access is required for Incident Replay.", 403)
+    if body.camera_id is None:
+        return compare_detections(sample_detections(), body, truncated=False, skipped=0)
+
+    camera = await session.scalar(select(Camera.id).where(
+        Camera.id == body.camera_id, Camera.property_id == property_id,
+    ))
+    if camera is None:
+        raise ApplicationError("NOT_FOUND", "Camera not found for this property.", 404)
+
+    payloads = (await session.scalars(select(MQTTEventInbox.payload).where(
+        MQTTEventInbox.camera_id == camera, MQTTEventInbox.property_id == property_id,
+        MQTTEventInbox.event_phase.in_(("new", "update", "end")),
+    ).order_by(MQTTEventInbox.received_at.desc(), MQTTEventInbox.id.desc()).limit(101))).all()
+    detections = []
+    skipped = 0
+    parser = FrigateEventParser()
+    for payload in reversed(payloads[:100]):
+        try:
+            observation = parser.parse(payload)
+            detection = FrigateDetectionAdapter.parse(payload)
+            detections.append(detection.model_copy(update={"confidence": observation.confidence}))
+        except ValueError:
+            skipped += 1
+    return compare_detections(detections, body, truncated=len(payloads) > 100, skipped=skipped)
 
 
 async def require_property_owner(

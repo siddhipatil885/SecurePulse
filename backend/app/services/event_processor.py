@@ -76,6 +76,7 @@ class EventProcessor:
         person_tracker: PersonTracker | None = None,
         security_engine_supports_tracking: bool = False,
         alert_routing_destinations: tuple[str, ...] = (),
+        property_alert_destinations: dict[int, tuple[str, ...]] | None = None,
     ) -> None:
         self.session = session
         self.camera_repository = camera_repository
@@ -87,6 +88,7 @@ class EventProcessor:
         self.person_tracker = person_tracker
         self.security_engine_supports_tracking = security_engine_supports_tracking
         self.alert_routing_destinations = alert_routing_destinations
+        self.property_alert_destinations = property_alert_destinations
 
     async def process(self, detection: DetectionEvent) -> EventProcessResult:
         """Process one detection with an idempotent database transaction."""
@@ -394,7 +396,9 @@ class EventProcessor:
 
     async def _queue_external_alerts(self, event):
         incident_key = event.incident_key or str(event.id)
-        for destination in dict.fromkeys(self.alert_routing_destinations):
+        destinations = (self.property_alert_destinations.get(event.property_id, ())
+                        if self.property_alert_destinations is not None else self.alert_routing_destinations)
+        for destination in dict.fromkeys(destinations):
             digest = hashlib.sha256(f"{incident_key}:{destination}".encode()).hexdigest()
             key = f"incident:{digest}:external"
             if await self.session.scalar(select(NotificationOutbox.id).where(NotificationOutbox.dedupe_key == key)) is not None:

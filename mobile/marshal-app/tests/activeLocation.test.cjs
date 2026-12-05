@@ -11,7 +11,9 @@ function harness({ granted = true, foregroundGranted = true, status = 200, owner
     startLocationUpdatesAsync: async (_, opts) => { started = true; options = opts; events.push('start'); },
     stopLocationUpdatesAsync: async () => { started = false; events.push('stop'); } };
   const mocks = { 'expo-location': location, 'expo-secure-store': { getItemAsync: async key => store.get(key), setItemAsync: async (key, value) => store.set(key, value), deleteItemAsync: async key => store.delete(key) },
-    'expo-task-manager': { defineTask: (_, callback) => { task = callback; } }, 'expo-constants': { __esModule: true, default: { appOwnership: ownership } } };
+    'expo-task-manager': { defineTask: (name, callback) => {
+      if (name === 'securepulse-marshal-active-response-location') task = callback;
+    } }, 'expo-constants': { __esModule: true, default: { appOwnership: ownership } } };
   const exports = {};
   const source = ts.transpileModule(fs.readFileSync(require.resolve('../activeLocation.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   vm.runInNewContext(source, { exports, require: id => mocks[id], fetch: async () => { uploads++; if (networkFailure) throw new Error('offline'); return { status }; }, AbortController, setTimeout, clearTimeout, Date });

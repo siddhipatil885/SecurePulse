@@ -627,13 +627,10 @@ class DispatchService:
         actor_subject: str,
         correlation_id: str,
         required_capabilities: set[str] | None = None,
+        require_verified_location: bool = False,
+        request_key: str | None = None,
     ) -> Assignment | None:
-        """Offer to the least-loaded eligible marshal, or audit escalation.
-
-        Provisional policy: at most three marshal offers per incident. Among
-        eligible marshals, choose the fewest active assignments, then the
-        lowest profile ID. Previously declined or expired marshals are skipped.
-        """
+        """Rank eligible marshals and audit escalation after three offers."""
         incident = await self.session.scalar(
             select(SecurityEvent)
             .where(
@@ -648,6 +645,15 @@ class DispatchService:
                 "Incident not found for this property.",
                 404,
             )
+        replay_key = f"camera-dispatch:{incident_id}:{request_key}" if request_key else None
+        if replay_key:
+            previous = await self.repository.find_by_idempotency_key(replay_key)
+            if previous is not None:
+                return self._same_offer(
+                    previous, property_id=property_id, incident_id=incident_id, reporter_incident_id=None,
+                    marshal_profile_id=previous.marshal_profile_id, expires_in_seconds=expires_in_seconds,
+                    required_capabilities=required_capabilities,
+                )
         if incident.status not in {
             "OPEN",
             "ACKNOWLEDGED",
@@ -671,19 +677,21 @@ class DispatchService:
         if active is not None:
             return active
 
+        if require_verified_location and incident.status not in {"ACKNOWLEDGED", "ESCALATED", "DISPATCHING"}:
+            raise ApplicationError("ACKNOWLEDGEMENT_REQUIRED", "Review and acknowledge the camera incident before ranked dispatch.", 409)
+
         attempt_count = await self.repository.assignment_attempt_count(incident_id)
         max_attempts = 3
         excluded_profile_ids = (
             await self.repository.prior_attempt_profile_ids(incident_id)
         )
         destination = None
-        if isinstance(incident, ReporterIncident):
-            latitude = incident.latitude
-            longitude = incident.longitude
-            if latitude is not None and longitude is not None:
-                destination = (latitude, longitude)
-        priority = "EMERGENCY" if isinstance(incident, ReporterIncident) and incident.incident_type == "SOS" else (
-            "HIGH" if getattr(incident, "severity", None) in {"HIGH", "CRITICAL"} else "NORMAL")
+        shop = await self.session.get(Property, property_id)
+        if shop and shop.latitude is not None and shop.longitude is not None:
+            destination = (shop.latitude, shop.longitude)
+        if require_verified_location and destination is None:
+            raise ApplicationError("DESTINATION_REQUIRED", "Save the property location before ranked dispatch.", 409)
+        priority = "HIGH" if incident.severity in {"HIGH", "CRITICAL"} else "NORMAL"
 
         eligible = await self.repository.eligible_marshals(
             property_id,
@@ -692,6 +700,7 @@ class DispatchService:
             destination,
             required_capabilities,
             priority,
+            require_fresh_location=require_verified_location,
         )
         if not eligible or attempt_count >= max_attempts:
             reason = "No eligible marshal is currently available"
@@ -707,7 +716,7 @@ class DispatchService:
             return None
 
         marshal = eligible[0]
-        idempotency_key = (
+        idempotency_key = replay_key or (
             f"dispatch:{incident_id}:attempt:{attempt_count + 1}:"
             f"marshal:{marshal.id}"
         )

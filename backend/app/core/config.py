@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     )
     auth_enabled: bool = Field(default=False, validation_alias="AUTH_ENABLED")
     dashboard_registration_enabled: bool = Field(default=True, validation_alias="DASHBOARD_REGISTRATION_ENABLED")
+    case_ack_timeout_seconds: int = Field(default=120, ge=0, le=86400, validation_alias="CASE_ACK_TIMEOUT_SECONDS")
     dispatch_notification_provider: Literal["disabled", "recording-fake", "expo", "routing"] = Field(
         default="disabled", validation_alias="DISPATCH_NOTIFICATION_PROVIDER")
     expo_push_access_token: str = Field(default='', validation_alias='EXPO_PUSH_ACCESS_TOKEN', repr=False)
@@ -79,6 +80,13 @@ class Settings(BaseSettings):
     emergency_ambulance_webhook_url: str = Field(default="", validation_alias="EMERGENCY_AMBULANCE_WEBHOOK_URL")
     emergency_webhook_secret: str = Field(default="", validation_alias="EMERGENCY_WEBHOOK_SECRET", repr=False)
     alert_routing_destinations: str = Field(default="", validation_alias="ALERT_ROUTING_DESTINATIONS")
+    property_alert_destinations: dict[int, tuple[str, ...]] | None = Field(
+        default=None, validation_alias="PROPERTY_ALERT_DESTINATIONS", repr=False)
+    alert_smtp_host: str = Field(default="", validation_alias="ALERT_SMTP_HOST")
+    alert_smtp_port: int = Field(default=465, ge=1, le=65535, validation_alias="ALERT_SMTP_PORT")
+    alert_smtp_from: str = Field(default="", validation_alias="ALERT_SMTP_FROM")
+    alert_smtp_username: str = Field(default="", validation_alias="ALERT_SMTP_USERNAME", repr=False)
+    alert_smtp_password: str = Field(default="", validation_alias="ALERT_SMTP_PASSWORD", repr=False)
     evidence_root: str = Field(default="", validation_alias="EVIDENCE_ROOT")
     marshal_identity_key: str = Field(default='', validation_alias='MARSHAL_IDENTITY_KEY', repr=False)
     marshal_identity_root: str = Field(default='', validation_alias='MARSHAL_IDENTITY_ROOT')
@@ -205,6 +213,11 @@ class Settings(BaseSettings):
             bool(self.twilio_account_sid) != bool(self.twilio_auth_token)
         ):
             raise ValueError("TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN must be configured together")
+        if self.dispatch_notification_provider == "routing" and (
+            bool(self.alert_smtp_host) != bool(self.alert_smtp_from)
+            or bool(self.alert_smtp_username) != bool(self.alert_smtp_password)
+        ):
+            raise ValueError("Set both ALERT_SMTP_HOST and ALERT_SMTP_FROM, and supply both credentials if needed")
         if self.app_env in {"staging", "production"} and not self.database_url:
             raise ValueError("DATABASE_URL must be configured in staging and production")
         if not self.parsed_cors_origins:

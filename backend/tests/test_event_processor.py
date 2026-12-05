@@ -343,6 +343,24 @@ async def test_escalation_queues_one_external_alert_per_destination():
 
 
 @pytest.mark.asyncio
+async def test_property_alert_routing_does_not_fall_back_to_global_recipients():
+    engine = AsyncMock()
+    engine.evaluate = AsyncMock(return_value=SecurityDecision(event_type="LOITERING", score=75,
+        severity="HIGH", reason="Camera rules triggered"))
+    processor, session, _, _ = make_processor(security_engine=engine)
+    processor.alert_routing_destinations = ("email:global@example.test",)
+    processor.property_alert_destinations = {2: ("email:other@example.test",)}
+    opened = await processor.process(make_detection())
+    alerts = [call.args[0] for call in session.add.call_args_list
+              if isinstance(call.args[0], NotificationOutbox) and call.args[0].kind == "INCIDENT_EXTERNAL_ALERT"]
+    assert alerts == []
+    processor.property_alert_destinations = {opened.event.property_id: ("email:owner@example.test",)}
+    session.scalar.return_value = None
+    await processor._queue_external_alerts(opened.event)
+    assert session.add.call_args.args[0].destination == "email:owner@example.test"
+
+
+@pytest.mark.asyncio
 async def test_processor_stores_unclassified_when_engine_fails() -> None:
     security_engine = AsyncMock()
     security_engine.evaluate.side_effect = SecurityEngineError("timeout")

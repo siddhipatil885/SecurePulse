@@ -19,8 +19,8 @@ from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalAvaila
 from app.repositories.dispatch import DispatchRepository
 from app.schemas.case import (AssignmentCancel, CaseAssignmentPage, CaseCommand, CaseDetail,
     CaseEvidencePage, CaseOffer, CasePage, CaseSeverity, CaseSource, CaseStatus, CaseTimelinePage,
-    MarshalFleetAssignment, MarshalFleetItem, OperatorMarshal)
-from app.schemas.dispatch import AssignmentTeamMember, OfferView, SupervisorReview
+    MarshalFleetAssignment, MarshalFleetItem, OperatorMarshal, RankedCameraOffer)
+from app.schemas.dispatch import AssignmentTeamMember, DispatchOutcome, OfferView, SupervisorReview
 from app.schemas.report import IncidentReport
 from app.services.closure_report import get_report
 from app.services.case_service import CaseService, assignment_filter
@@ -262,6 +262,25 @@ async def offer(property_id: int, source: CaseSource, source_id: int, body: Case
     await session.commit()
     await publish(property_id, source, source_id)
     return item
+
+
+@router.post("/camera/{source_id}/ranked-offer", response_model=DispatchOutcome)
+async def camera_ranked_offer(
+    property_id: int, source_id: int, body: RankedCameraOffer,
+    principal: Principal = Depends(mutation), session: AsyncSession = Depends(get_session),
+):
+    assignment = await DispatchService(session).dispatch_next(
+        incident_id=source_id, property_id=property_id, expires_in_seconds=body.expires_in_seconds,
+        actor_subject=principal.subject, correlation_id=body.idempotency_key,
+        required_capabilities=set(body.required_capabilities), require_verified_location=True,
+        request_key=body.idempotency_key,
+    )
+    await session.commit()
+    await publish(property_id, "camera", source_id)
+    if assignment is None:
+        return DispatchOutcome(status="ESCALATED", incident_id=source_id,
+                               reason="No eligible marshal with a recent, accurate location or the offer limit was reached.")
+    return DispatchOutcome(status="OFFERED", incident_id=source_id, assignment=assignment)
 
 
 @router.post("/{source}/{source_id}/assignments/{assignment_id}/cancel", response_model=OfferView)

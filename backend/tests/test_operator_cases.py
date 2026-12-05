@@ -136,6 +136,46 @@ async def test_property_scoped_details_include_report_location_without_private_p
     assert (await client.get(ROOT + "/properties/999/cases")).status_code == 403
 
 
+@pytest.mark.parametrize("source", ["camera", "reporter"])
+async def test_case_acknowledgement_deadline_and_history(site, source):
+    client, _ = site
+    await login(client)
+    route = CASES + f"/{source}/1"
+    before = (await client.get(route)).json()
+    assert before["acknowledgement_due_at"] and before["acknowledged_at"] is None
+    response = await client.post(route + "/commands", json=command())
+    assert response.status_code == 200, response.text
+    assert response.json()["acknowledgement_due_at"] == before["acknowledgement_due_at"]
+    assert response.json()["acknowledged_at"]
+
+
+async def test_ranked_camera_dispatch_requires_acknowledgement_and_reuses_offer(site):
+    client, factory = site
+    await login(client)
+    route = CASES + "/camera/1"
+    body = {"expires_in_seconds": 60, "idempotency_key": "camera-ranked-test-01"}
+    assert (await client.post(route + "/ranked-offer", json=body)).status_code == 409
+    assert (await client.post(route + "/commands", json=command())).status_code == 200
+    assert (await client.post(route + "/ranked-offer", json=body)).status_code == 409
+    async with factory() as session:
+        shop = await session.get(Property, 1)
+        shop.latitude, shop.longitude = 19.0, 72.0
+        available = await session.get(MarshalAvailability, 1)
+        available.latitude, available.longitude = 19.0, 72.001
+        available.location_updated_at = datetime.now(timezone.utc)
+        available.location_accuracy_m = 10
+        await session.commit()
+    assert (await client.post(CASES + "/camera/2/ranked-offer", json=body)).status_code == 404
+    response = await client.post(route + "/ranked-offer", json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["assignment"]["marshal_profile_id"] == 1
+    retry = await client.post(route + "/ranked-offer", json=body)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["assignment"]["id"] == response.json()["assignment"]["id"]
+    async with factory() as session:
+        assert await session.scalar(select(func.count()).select_from(Assignment)) == 1
+
+
 async def test_marshal_fleet_is_property_scoped_and_location_is_assignment_scoped(site):
     client, factory = site
     await login(client)

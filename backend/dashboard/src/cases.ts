@@ -23,6 +23,7 @@ export interface CaseDetail extends CaseSummary {
   property_name: string | null; property_address: string | null;
   reporter_name: string | null; reporter_email: string | null;
   confidence: number | null; zone: string | null; allowed_actions: string[]; dispatch_allowed: boolean;
+  acknowledgement_due_at?: string | null; acknowledged_at?: string | null;
 }
 export interface TimelineItem {
   key: string; kind: string; previous_status: string | null; status: string;

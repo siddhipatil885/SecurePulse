@@ -5,10 +5,16 @@ Destinations are intentionally explicit (``sms:+...``, ``voice:+...``,
 contacted unless routing is enabled and its credentials or endpoint is set.
 """
 
+import asyncio
 from dataclasses import dataclass
+from email.errors import HeaderParseError
+from email.headerregistry import Address
+from email.message import EmailMessage
 import hashlib
 import hmac
 import json
+import smtplib
+import ssl
 from typing import Any
 
 import httpx
@@ -98,18 +104,60 @@ class EmergencyWebhookProvider:
                              metadata={"agency": agency})
 
 
+@dataclass(frozen=True, repr=False)
+class SmtpAlertProvider:
+    host: str
+    port: int
+    sender: str
+    username: str = ""
+    password: str = ""
+
+    async def deliver(self, destination: str, event_type: str, payload: dict[str, Any],
+                      idempotency_key: str) -> DeliveryResult:
+        try:
+            recipient = Address(addr_spec=destination.removeprefix("email:"))
+            sender = Address(addr_spec=self.sender)
+            if not recipient.domain or not sender.domain:
+                raise ValueError("Email address is incomplete.")
+            message = EmailMessage()
+            message["From"] = sender
+            message["To"] = recipient
+            message["Subject"] = "SecurePulse camera incident"
+            message_id = hashlib.sha256(idempotency_key.encode()).hexdigest()
+            message["Message-ID"] = f"<securepulse-{message_id}@{sender.domain}>"
+            message.set_content("A camera incident requires review. Open the SecurePulse dashboard to view it.")
+        except (ValueError, HeaderParseError):
+            return DeliveryResult(False, error="invalid_email_destination")
+        try:
+            await asyncio.to_thread(self._send, message)
+        except (OSError, smtplib.SMTPException):
+            return DeliveryResult(False, error="smtp_delivery_failed")
+        return DeliveryResult(True, provider_message_id=str(message["Message-ID"]), metadata={"channel": "email"})
+
+    def _send(self, message: EmailMessage) -> None:
+        with smtplib.SMTP_SSL(self.host, self.port, timeout=10, context=ssl.create_default_context()) as connection:
+            if self.username:
+                connection.login(self.username, self.password)
+            connection.send_message(message)
+
+
 class AlertRoutingProvider:
-    """Route explicit destinations to Twilio or an emergency agency webhook."""
+    """Route explicit destinations to configured external providers."""
 
     name = "external-alert-routing"
 
     def __init__(self, twilio: TwilioAlertProvider | None,
-                 emergency: EmergencyWebhookProvider | None):
+                 emergency: EmergencyWebhookProvider | None, email: SmtpAlertProvider | None = None):
         self.twilio = twilio
         self.emergency = emergency
+        self.email = email
 
     async def deliver(self, destination: str, event_type: str, payload: dict[str, Any],
                       idempotency_key: str) -> DeliveryResult:
+        if destination.startswith("email:"):
+            if not self.email:
+                return DeliveryResult(False, error="smtp_not_configured")
+            return await self.email.deliver(destination, event_type, payload, idempotency_key)
         if destination.startswith(("sms:", "voice:", "whatsapp:")):
             if not self.twilio:
                 return DeliveryResult(False, error="twilio_not_configured")

@@ -39,6 +39,7 @@ from app.services.expo_push import ExpoPushWorker
 from app.services.alert_routing import (
     AlertRoutingProvider,
     EmergencyWebhookProvider,
+    SmtpAlertProvider,
     TwilioAlertProvider,
     TwilioConfig,
 )
@@ -132,6 +133,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                             or settings.security_engine_supports_tracking
                         ),
                         alert_routing_destinations=settings.parsed_alert_routing_destinations,
+                        property_alert_destinations=settings.property_alert_destinations,
                     )
                     result = await processor.process(detection)
                     logger.info(
@@ -238,6 +240,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     or settings.security_engine_supports_tracking
                 ),
                 alert_routing_destinations=settings.parsed_alert_routing_destinations,
+                property_alert_destinations=settings.property_alert_destinations,
             )
 
         inbox_service.set_processor_builder(processor_builder)
@@ -310,6 +313,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         settings.emergency_fire_webhook_url,
                         settings.emergency_ambulance_webhook_url,
                     )) else None,
+                    email=SmtpAlertProvider(
+                        settings.alert_smtp_host, settings.alert_smtp_port, settings.alert_smtp_from,
+                        settings.alert_smtp_username, settings.alert_smtp_password,
+                    ) if settings.alert_smtp_host else None,
                 )
                 external_worker = ExternalAlertDispatcher(session_factory, routing_provider)
 
