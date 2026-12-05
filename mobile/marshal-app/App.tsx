@@ -14,15 +14,36 @@ import { EvidencePhoto, type Evidence } from './EvidencePhoto';
 import { registerMarshalPush, unregisterMarshalPush } from './push';
 import { startActiveLocationTracking, stopActiveLocationTracking, startDutyLocationTracking, stopDutyLocationTracking } from './activeLocation';
 import { LanguageBoot, LanguagePicker, speakEmergency, useLanguage } from './localization';
+import { ApiResponseError, clearOfflineQueue, enqueueOfflineAction, flushOfflineQueue, isRetryableError, loadOfflineQueue, QueueFullError, RetryableRequestError } from './offlineQueue';
 
 type Workspace = { property_id: number; property_name: string; service_area: string | null; on_duty: boolean; available: boolean; verification_status: string; territory?: { property_id: number; property_name: string; primary: boolean }[] };
 type TeamMember = { assignment_id: number; marshal_profile_id: number; name: string | null; status: string; role: string | null };
 type NearbyMarshal = { marshal_profile_id: number; name: string | null; distance_m: number | null };
 type Job = { id: number; property_name: string; cross_property?: boolean; distance_m?: number | null; eta_seconds?: number | null; status: string; version: number; incident_type: string; severity: string | null; description: string | null; address: string | null; latitude: number | null; longitude: number | null; expires_at: string; required_capabilities?: string[]; team_key?: string | null; team_role?: string | null; team?: TeamMember[]; evidence?: Evidence[]; timeline?: { id: number; status: string; note: string | null; at: string }[] };
 type ChatMessage = { id: number; sender: string; body: string; created_at: string; mine: boolean };
-type Session = { access_token: string; expires_at: string };
+type Session = { access_token: string; expires_at: string; account_id?: string };
 const origin = process.env.EXPO_PUBLIC_SERVER_URL?.trim().replace(/\/+$/, '');
 const storageKey = 'securepulse.marshal.session.v1';
+
+function jwtSubject(token: string | null | undefined): string | null {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length < 2 || !parts[1]) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    if (typeof atob !== 'function') return null;
+    const payload = JSON.parse(atob(padded));
+    return typeof payload?.sub === 'string' && payload.sub ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
+function sessionAccountId(session: Session | null | undefined, fallbackEmail?: string | null): string | null {
+  if (!session) return null;
+  return session.account_id || jwtSubject(session.access_token) || (fallbackEmail ? fallbackEmail.trim().toLowerCase() : null);
+}
 const names: Record<string, string> = { OFFERED: 'New assignment', ACCEPTED: 'Accepted', EN_ROUTE: 'On the way', ON_SCENE: 'Arrived', INVESTIGATING: 'Investigation', PENDING_REVIEW: 'Supervisor review', COMPLETED: 'Closed', DECLINED: 'Declined', EXPIRED: 'Offer expired', CANCELLED: 'Cancelled' };
 const steps = ['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW', 'COMPLETED'];
 const readable = (value: string) => value.toLowerCase().replace(/_/g, ' ');
@@ -61,8 +82,11 @@ function Marshal() {
   const [synced, setSynced] = useState<string | null>(null);
   const [trackingMessage, setTrackingMessage] = useState<string | null>(null);
   const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [queuedCount, setQueuedCount] = useState(0);
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const tokenRef = useRef<string | null>(null);
+  const accountIdRef = useRef<string | null>(null);
   const dutyRef = useRef(false);
   const generation = useRef(0);
   const selectedRef = useRef<number | null>(null);
@@ -70,18 +94,29 @@ function Marshal() {
   const refreshRevision = useRef(0);
   const spokenNotificationIds = useRef(new Set<string>());
   tokenRef.current = session?.access_token ?? null;
+  accountIdRef.current = sessionAccountId(session);
   selectedRef.current = selected?.id ?? null;
   historyPageRef.current = historyPage;
 
-  async function clearSession() {
+  async function expireSession() {
     generation.current++; dutyRef.current = false;
     tokenRef.current = null;
+    accountIdRef.current = null;
     selectedRef.current = null;
     setHistoryPage(1); setMoreHistory(false); setTab('jobs');
     setNearby([]); setSelectedBackups([]); setTeamRole(''); setPushMessage(null);
+    setQueuedCount(0); setQueueNotice(null);
     await stopActiveLocationTracking().catch(() => undefined);
     setSession(null); setWorkspace(null); setJobs([]); setJobsLoaded(false); setHistory([]); setSelected(null); setNote(''); setSynced(null);
     await SecureStore.deleteItemAsync(storageKey);
+  }
+
+  async function clearSession() {
+    const currentAccountId = accountIdRef.current;
+    if (origin && currentAccountId) {
+      await clearOfflineQueue(origin, currentAccountId).catch(() => undefined);
+    }
+    await expireSession();
   }
 
   async function request(path: string, body?: unknown, token = tokenRef.current, method?: string) {
@@ -90,11 +125,11 @@ function Marshal() {
     const timeout = setTimeout(() => controller.abort(), 15000);
     try {
       const response = await fetch(`${origin}/api/v1/${path}`, { method: method ?? (body === undefined ? 'GET' : 'POST'), headers: { Accept: 'application/json', ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body), signal: controller.signal });
-      if (response.status === 401) { if (token && token === tokenRef.current) await clearSession(); throw new Error('Please sign in again.'); }
-      if (!response.ok) { const result = await response.json().catch(() => null); throw new Error(result?.error?.message ?? 'Unable to complete this action. Refresh and try again.'); }
+      if (response.status === 401) { if (token && token === tokenRef.current) await expireSession(); throw new ApiResponseError('Please sign in again.', 401); }
+      if (!response.ok) { const result = await response.json().catch(() => null); throw new ApiResponseError(result?.error?.message ?? 'Unable to complete this action. Refresh and try again.', response.status); }
       return response.status === 204 ? null : response.json();
     } catch (e) {
-      if (e instanceof Error && (e.name === 'AbortError' || e.message === 'Network request failed')) throw new Error('Connection lost. Reconnect and refresh before retrying.');
+      if (e instanceof Error && (e.name === 'AbortError' || e.message === 'Network request failed' || e.message === 'Failed to fetch')) throw new RetryableRequestError('Connection lost. Reconnect and refresh before retrying.');
       throw e;
     } finally { clearTimeout(timeout); }
   }
@@ -122,6 +157,52 @@ function Marshal() {
     finally { setBusy(false); }
   }
 
+  async function retryQueued(force = false) {
+    const accountId = accountIdRef.current;
+    if (!origin || !tokenRef.current || !accountId) return;
+    const result = await flushOfflineQueue({
+      origin,
+      accountId,
+      force,
+      send: (path, body, method) => request(path, body, undefined, method),
+    });
+    if (result.unauthorized) {
+      setError('Session expired. Sign in with the same account to sync pending offline updates.');
+      return;
+    }
+    setQueuedCount(result.remaining);
+    if (result.dropped.length > 0) {
+      setError(result.dropped.map(item => item.reason).join(' '));
+    }
+    if (result.flushed > 0) {
+      setQueueNotice(
+        result.remaining > 0
+          ? `Synced ${result.flushed} queued update(s); ${result.remaining} remaining.`
+          : `Synced ${result.flushed} queued update(s).`,
+      );
+      await refresh().catch(() => undefined);
+    } else if (result.remaining === 0 && result.dropped.length === 0) {
+      setQueueNotice(null);
+    }
+  }
+
+  async function sendOrQueue(path: string, body: unknown, label: string, method: 'POST' | 'PUT' = 'POST') {
+    try {
+      await request(path, body, undefined, method);
+      return false;
+    } catch (e) {
+      if (e instanceof QueueFullError) throw e;
+      const accountId = accountIdRef.current;
+      if (origin && accountId && isRetryableError(e)) {
+        const next = await enqueueOfflineAction({ origin, accountId, path, method, body, label });
+        setQueuedCount(next.length);
+        setQueueNotice(`Connection lost. Saved "${label}" to offline retry queue (${next.length} pending).`);
+        return true;
+      }
+      throw e;
+    }
+  }
+
   useEffect(() => { void (async () => {
     try {
       const saved = await SecureStore.getItemAsync(storageKey);
@@ -131,7 +212,19 @@ function Marshal() {
           const fresh: Workspace = await request('marshal/workspace', undefined, parsed.session.access_token);
           dutyRef.current = fresh.on_duty && fresh.available;
           setWorkspace(fresh);
-          setSession(parsed.session);
+          const restoredSession: Session = {
+            ...parsed.session,
+            account_id: sessionAccountId(parsed.session, parsed.accountEmail) ?? undefined,
+          };
+          setSession(restoredSession);
+          const restoredAccountId = sessionAccountId(restoredSession, parsed.accountEmail);
+          if (origin && restoredAccountId) {
+            const pendingQueue = await loadOfflineQueue(origin, restoredAccountId);
+            setQueuedCount(pendingQueue.length);
+            if (pendingQueue.length > 0) {
+              setQueueNotice(`${pendingQueue.length} offline update(s) waiting to sync.`);
+            }
+          }
         } else await SecureStore.deleteItemAsync(storageKey);
       }
     } catch { setError('Connect to the server and sign in to restore your session.'); }
@@ -145,6 +238,7 @@ function Marshal() {
       if (!active || AppState.currentState !== 'active') return;
       if (Date.parse(session.expires_at) <= Date.now()) { await clearSession(); return; }
       try {
+        await retryQueued(false);
         const fresh = await refresh();
         if (active && dutyRef.current && fresh?.on_duty && fresh.available) {
           const payload: Record<string, unknown> = { property_id: fresh.property_id, on_duty: fresh.on_duty, available: fresh.available };
@@ -293,11 +387,21 @@ function Marshal() {
   }, [session, selected?.id, selected?.status]);
 
   async function signIn() {
-    const next = await request('auth/login', { email: email.trim().toLowerCase(), password }, null);
+    const normalizedEmail = email.trim().toLowerCase();
+    const rawSession = await request('auth/login', { email: normalizedEmail, password }, null);
+    const next: Session = {
+      ...rawSession,
+      account_id: sessionAccountId(rawSession, normalizedEmail) ?? normalizedEmail,
+    };
     await request('marshal/workspace', undefined, next.access_token);
     await request('reporter/language', { language }, next.access_token, 'PUT').catch(() => undefined);
-    await SecureStore.setItemAsync(storageKey, JSON.stringify({ origin, session: next }));
+    await SecureStore.setItemAsync(storageKey, JSON.stringify({ origin, session: next, accountEmail: normalizedEmail }));
     generation.current++; setSession(next); setPassword('');
+    if (origin && next.account_id) {
+      const pendingQueue = await loadOfflineQueue(origin, next.account_id);
+      setQueuedCount(pendingQueue.length);
+      setQueueNotice(pendingQueue.length > 0 ? `${pendingQueue.length} offline update(s) waiting to sync.` : null);
+    }
   }
 
   async function duty(enabled: boolean) {
@@ -316,15 +420,28 @@ function Marshal() {
 
   async function update(action: string) {
     if (!selected) return;
+    let queued = false;
     try {
-      await request(`dispatch/offers/${selected.id}/${action === 'accept' || action === 'decline' ? action : 'progress'}`, { expected_version: selected.version, ...(!['accept', 'decline'].includes(action) ? { status: action } : {}) });
-    } finally { await refresh(); }
+      queued = await sendOrQueue(
+        `dispatch/offers/${selected.id}/${action === 'accept' || action === 'decline' ? action : 'progress'}`,
+        { expected_version: selected.version, ...(!['accept', 'decline'].includes(action) ? { status: action } : {}) },
+        names[action] ?? readable(action),
+      );
+    } finally {
+      if (!queued) await refresh();
+    }
   }
 
   async function saveNote() {
     if (!selected || !note.trim()) return;
-    await request(`marshal/assignments/${selected.id}/notes`, { text: note.trim(), expected_version: selected.version });
-    setNote(''); await refresh();
+    const clientRequestId = `note-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    const queued = await sendOrQueue(
+      `marshal/assignments/${selected.id}/notes`,
+      { text: note.trim(), expected_version: selected.version, client_request_id: clientRequestId },
+      'Response note',
+    );
+    setNote('');
+    if (!queued) await refresh();
   }
 
   async function captureEvidence(kind: 'photo' | 'video' | 'library') {
@@ -350,9 +467,14 @@ function Marshal() {
   async function sendChat() {
     if (!selected || !chatDraft.trim()) return;
     const body = chatDraft.trim();
-    await request(`marshal/assignments/${selected.id}/messages`, { body, client_message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` });
+    const queued = await sendOrQueue(
+      `marshal/assignments/${selected.id}/messages`,
+      { body, client_message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` },
+      'Incident message',
+    );
     if (selectedRef.current !== selected.id) return;
     setChatDraft(current => current.trim() === body ? '' : current);
+    if (queued) return;
     const result = await request(`marshal/assignments/${selected.id}/messages`);
     if (selectedRef.current === selected.id) setChat(result.items);
   }
@@ -404,6 +526,13 @@ function Marshal() {
   return <View style={{ flex: 1 }}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.content} refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void run(refresh).finally(() => setRefreshing(false)); }} />}>
     <View style={s.row}><View style={{ flex: 1 }}><Text style={s.eyebrow}>SECUREPULSE MARSHAL</Text><Text style={s.title}>{selected ? 'Your response' : tab === 'history' ? 'Past responses' : tab === 'account' ? 'My coverage' : 'Letâ€™s make a difference.'}</Text></View><View style={s.avatar}><Text style={{ fontWeight: '800', color: theme.text }}>QRT</Text></View></View>
     <Text style={s.muted}>{workspace?.service_area || workspace?.property_name || 'Connectingâ€¦'}{synced ? ` Â· Updated ${synced}` : ''}</Text>
+    {(queuedCount > 0 || queueNotice) && (
+      <View style={s.card}>
+        <Text style={s.label}>OFFLINE RETRY QUEUE</Text>
+        <Text style={s.body}>{queueNotice || `${queuedCount} update(s) queued for retry.`}</Text>
+        {queuedCount > 0 && <Button secondary label="Retry queued updates" disabled={busy} onPress={() => void run(() => retryQueued(true))} />}
+      </View>
+    )}
     {errorNotice}
     <IncomingAlarm offerIds={jobs.filter(job => job.status === 'OFFERED' && Date.parse(job.expires_at) > now).map(job => job.id)} />
     {selected ? <>

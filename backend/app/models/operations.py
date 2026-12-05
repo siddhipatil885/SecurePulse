@@ -219,7 +219,15 @@ class Assignment(Base):
 
 class AssignmentEvent(Base):
     __tablename__ = "assignment_events"
-    __table_args__ = (Index("ix_assignment_events_assignment_time", "assignment_id", "occurred_at"),)
+    __table_args__ = (
+        UniqueConstraint(
+            "assignment_id",
+            "actor_subject",
+            "client_request_id",
+            name="uq_assignment_events_note_client_request",
+        ),
+        Index("ix_assignment_events_assignment_time", "assignment_id", "occurred_at"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     assignment_id: Mapped[int] = mapped_column(ForeignKey("assignments.id", ondelete="CASCADE"), nullable=False)
@@ -228,6 +236,7 @@ class AssignmentEvent(Base):
     actor_subject: Mapped[str] = mapped_column(String(255), nullable=False)
     reason: Mapped[str | None] = mapped_column(Text)
     correlation_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    client_request_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     assignment = relationship("Assignment", back_populates="events")

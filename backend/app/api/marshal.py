@@ -1,4 +1,5 @@
 """Marshal workspace: only currently authorized, personally assigned work."""
+import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
 from pathlib import Path
@@ -9,6 +10,7 @@ from fastapi import APIRouter, Depends, File, Header, Query, UploadFile
 import jwt
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dispatch import require_role
@@ -466,6 +468,7 @@ async def evidence_content(assignment_id: int, evidence_id: int, source: str = Q
 class Note(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     expected_version: int = Field(gt=0)
+    client_request_id: str | None = Field(default=None, min_length=8, max_length=80)
 
 
 class LocationUpdate(BaseModel):
@@ -550,10 +553,62 @@ async def add_note(assignment_id: int, body: Note, user: User = Depends(get_repo
     text = body.text.strip()
     if not text:
         raise ApplicationError('INVALID_NOTE', 'Enter an incident note.', 422)
+    item_id = item.id
+    actor_subject = f'marshal:{user.id}'
+    request_id = body.client_request_id.strip() if body.client_request_id else None
+    if request_id:
+        existing = await session.scalar(
+            select(AssignmentEvent).where(
+                AssignmentEvent.assignment_id == item_id,
+                AssignmentEvent.actor_subject == actor_subject,
+                AssignmentEvent.client_request_id == request_id,
+            )
+        )
+        if existing is not None:
+            if existing.reason != text:
+                raise ApplicationError(
+                    'IDEMPOTENCY_CONFLICT',
+                    'This request ID was already used for a different note.',
+                    409,
+                )
+            return {'saved': True, 'id': existing.id, 'deduplicated': True}
     if item.version != body.expected_version or item.status not in {'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'}:
         raise ApplicationError('OFFER_CONFLICT', 'Refresh this assignment before adding a note.', 409)
-    session.add(AssignmentEvent(assignment_id=item.id, previous_status=item.status,
-        new_status=item.status, actor_subject=f'marshal:{user.id}', reason=text,
-        correlation_id='note:' + uuid4().hex, occurred_at=datetime.now(timezone.utc)))
-    await session.commit()
-    return {'saved': True}
+    event = AssignmentEvent(
+        assignment_id=item_id,
+        previous_status=item.status,
+        new_status=item.status,
+        actor_subject=actor_subject,
+        reason=text,
+        correlation_id=f'note:{user.id}:{request_id}' if request_id else 'note:' + uuid4().hex,
+        client_request_id=request_id,
+        occurred_at=datetime.now(timezone.utc),
+    )
+    session.add(event)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        if not request_id:
+            raise
+        for _ in range(5):
+            existing = await session.scalar(
+                select(AssignmentEvent).where(
+                    AssignmentEvent.assignment_id == item_id,
+                    AssignmentEvent.actor_subject == actor_subject,
+                    AssignmentEvent.client_request_id == request_id,
+                )
+            )
+            if existing is not None:
+                break
+            await asyncio.sleep(0.02)
+        if existing is None:
+            raise
+        if existing.reason != text:
+            raise ApplicationError(
+                'IDEMPOTENCY_CONFLICT',
+                'This request ID was already used for a different note.',
+                409,
+            )
+        return {'saved': True, 'id': existing.id, 'deduplicated': True}
+    return {'saved': True, 'id': event.id, 'deduplicated': False}
