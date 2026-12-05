@@ -404,6 +404,138 @@ async def delete_property_camera(
     )
 
 
+async def require_property_owner(
+    property_id: int,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> Principal:
+    """Require an authenticated property owner for admin-scoped MQTT operations."""
+    membership = await session.scalar(
+        select(PropertyMembership).where(
+            PropertyMembership.user_id == user.id,
+            PropertyMembership.property_id == property_id,
+        )
+    )
+    if membership is None or membership.role != "owner":
+        raise ApplicationError(
+            "FORBIDDEN",
+            "Only the property owner may access MQTT reliability controls.",
+            403,
+        )
+    return Principal(f"reporter:{user.id}", frozenset({"read", "write", "admin"}), frozenset({property_id}))
+
+
+@router.get("/properties/{property_id}/mqtt/metrics")
+async def property_mqtt_metrics(
+    property_id: int,
+    principal: Principal = Depends(require_property_owner),
+) -> dict[str, object]:
+    """Return MQTT reliability metrics and property-scoped inbox counts."""
+    _ = principal
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        return {"status": "inbox_service_inactive", "metrics": {}, "inbox_counts": {}}
+
+    metrics = await _mqtt_inbox_service.get_scoped_metrics([property_id])
+    inbox_counts = await _mqtt_inbox_service.get_inbox_counts(property_ids=[property_id])
+    return {
+        "status": "active",
+        "metrics": metrics,
+        "inbox_counts": inbox_counts,
+    }
+
+
+@router.get("/properties/{property_id}/mqtt/inbox")
+async def property_mqtt_inbox(
+    property_id: int,
+    status: Literal[
+        "PENDING",
+        "PROCESSING",
+        "RETRY_SCHEDULED",
+        "PROCESSED",
+        "DUPLICATE",
+        "DEAD_LETTER",
+    ] | None = Query(None),
+    camera_name: str | None = Query(None, max_length=255),
+    received_from: datetime | None = Query(None),
+    received_to: datetime | None = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=100),
+    principal: Principal = Depends(require_property_owner),
+) -> dict[str, object]:
+    """List property-scoped MQTT inbox and dead-letter events for property owners."""
+    _ = principal
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        raise ApplicationError("SERVICE_UNAVAILABLE", "MQTT inbox service is inactive", 503)
+
+    items, total = await _mqtt_inbox_service.list_items(
+        property_ids=[property_id],
+        status=status,
+        camera_name=camera_name,
+        received_from=received_from,
+        received_to=received_to,
+        page=page,
+        page_size=page_size,
+    )
+    return {
+        "items": [_mqtt_inbox_service.serialize_item(item) for item in items],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    }
+
+
+@router.post("/properties/{property_id}/mqtt/inbox/{inbox_id}/replay")
+async def replay_property_mqtt_dead_letter(
+    property_id: int,
+    inbox_id: int,
+    principal: Principal = Depends(require_property_owner),
+) -> dict[str, object]:
+    """Replay a single property-scoped dead-letter event for property owners."""
+    _ = principal
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        raise ApplicationError("SERVICE_UNAVAILABLE", "MQTT inbox service is inactive", 503)
+
+    item = await _mqtt_inbox_service.get_item(inbox_id)
+    if item is None or item.status != "DEAD_LETTER":
+        raise ApplicationError(
+            "NOT_FOUND",
+            f"Dead-letter event {inbox_id} not found or not in DEAD_LETTER status",
+            404,
+        )
+    if item.property_id != property_id:
+        raise ApplicationError(
+            "FORBIDDEN",
+            "Not authorized to replay events for this property",
+            403,
+        )
+    replayed = await _mqtt_inbox_service.replay_dead_letter(inbox_id)
+    if not replayed:
+        raise ApplicationError(
+            "NOT_FOUND",
+            f"Dead-letter event {inbox_id} not found or not in DEAD_LETTER status",
+            404,
+        )
+    return {"status": "ok", "message": f"Event {inbox_id} scheduled for replay"}
+
+
+@router.post("/properties/{property_id}/mqtt/inbox/replay-dead-letters")
+async def replay_all_property_mqtt_dead_letters(
+    property_id: int,
+    principal: Principal = Depends(require_property_owner),
+) -> dict[str, object]:
+    """Replay all dead-letter events belonging to the selected property."""
+    _ = principal
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        raise ApplicationError("SERVICE_UNAVAILABLE", "MQTT inbox service is inactive", 503)
+
+    count = await _mqtt_inbox_service.replay_all_dead_letters(property_ids=[property_id])
+    return {"status": "ok", "replayed_count": count}
+
+
 @router.websocket("/properties/{property_id}/stream")
 async def stream(websocket: WebSocket, property_id: int):
     origin = websocket.headers.get("origin")

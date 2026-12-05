@@ -85,6 +85,15 @@ def make_frigate_payload(
     return json.dumps(payload).encode("utf-8")
 
 
+async def _await_pending_tasks(timeout: float = 5.0) -> None:
+    """Await all background tasks spawned on the current loop and flush done callbacks."""
+    current = asyncio.current_task()
+    pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+    if pending:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout)
+    await asyncio.sleep(0)
+
+
 # ---------------------------------------------------------------------------
 # Test Cases 1 & 2: Normal Ingestion and QoS 1 Manual ACK
 # ---------------------------------------------------------------------------
@@ -107,7 +116,7 @@ async def test_normal_ingestion_and_qos1_manual_ack(db_factory):
     )
 
     client._on_message(mock_client, None, mock_mqtt_msg)
-    await asyncio.sleep(0.05)
+    await _await_pending_tasks()
 
     # Verify manual ACK was sent
     mock_client.ack.assert_called_once_with(mock_mqtt_msg)
@@ -148,12 +157,12 @@ async def test_duplicate_message_delivery_and_deduplication(db_factory):
 
     # First delivery
     client._on_message(mock_client, None, mock_mqtt_msg)
-    await asyncio.sleep(0.05)
+    await _await_pending_tasks()
     assert mock_client.ack.call_count == 1
 
     # Second delivery (QoS 1 duplicate)
     client._on_message(mock_client, None, mock_mqtt_msg)
-    await asyncio.sleep(0.05)
+    await _await_pending_tasks()
     assert mock_client.ack.call_count == 2  # Acknowledged so broker stops retrying
 
     # DB must have exactly 1 record
@@ -289,7 +298,7 @@ async def test_temporary_database_outage_refuses_to_ack(db_factory):
     )
 
     client._on_message(mock_client, None, mock_mqtt_msg)
-    await asyncio.sleep(0.05)
+    await _await_pending_tasks()
 
     # MUST NOT call ack
     mock_client.ack.assert_not_called()
@@ -939,3 +948,416 @@ async def test_replay_endpoints_property_authorization(db_factory):
             item102 = await session.get(MQTTEventInbox, 102)
             assert item102.status == "DEAD_LETTER"
 
+
+# ---------------------------------------------------------------------------
+# Test Case 18: Inbox Listing Pagination, Filtering & Authorization
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_list_inbox_events_pagination_filtering_and_authorization(db_factory):
+    """Verify /frigate/inbox enforces property scoping, pagination, filtering, and omits raw payloads."""
+    from fastapi import HTTPException
+    from app.api.frigate import list_inbox_events, get_mqtt_metrics
+    from app.core.auth import Principal
+
+    inbox_service = MQTTInboxService(session_factory=db_factory, settings=Settings())
+    base_time = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+
+    async with db_factory() as session:
+        session.add_all([
+            MQTTEventInbox(
+                id=201,
+                idempotency_key="frigate:list-1:new:1",
+                topic="frigate/events",
+                source_event_id="list-1",
+                event_phase="new",
+                revision="1",
+                camera_name="front_door",
+                object_type="person",
+                confidence=0.91,
+                property_id=1,
+                status="DEAD_LETTER",
+                error_reason="RuntimeError",
+                last_error="Classifier timeout",
+                payload={"secret": "should-not-leak"},
+                occurred_at=base_time,
+                received_at=base_time,
+            ),
+            MQTTEventInbox(
+                id=202,
+                idempotency_key="frigate:list-2:new:1",
+                topic="frigate/events",
+                source_event_id="list-2",
+                event_phase="new",
+                revision="1",
+                camera_name="rear_alley",
+                object_type="person",
+                confidence=0.88,
+                property_id=1,
+                status="PROCESSED",
+                payload={"raw": "hidden"},
+                occurred_at=base_time + timedelta(minutes=5),
+                received_at=base_time + timedelta(minutes=5),
+            ),
+            MQTTEventInbox(
+                id=203,
+                idempotency_key="frigate:list-3:new:1",
+                topic="frigate/events",
+                source_event_id="list-3",
+                event_phase="new",
+                revision="1",
+                camera_name="front_door",
+                object_type="person",
+                confidence=0.95,
+                property_id=2,
+                status="DEAD_LETTER",
+                payload={"raw": "other-tenant"},
+                occurred_at=base_time + timedelta(minutes=10),
+                received_at=base_time + timedelta(minutes=10),
+            ),
+        ])
+        await session.commit()
+
+    principal_prop1 = Principal(
+        subject="admin:prop1",
+        scopes=frozenset({"admin", "read"}),
+        property_ids=frozenset({1}),
+    )
+    principal_global = Principal(
+        subject="admin:global",
+        scopes=frozenset({"admin", "read"}),
+        property_ids=None,
+    )
+
+    with patch("app.main._mqtt_inbox_service", inbox_service):
+        # 1. Scoped admin sees only property 1 items
+        resp_p1 = await list_inbox_events(
+            property_id=None,
+            status=None,
+            camera_name=None,
+            received_from=None,
+            received_to=None,
+            page=1,
+            page_size=25,
+            principal=principal_prop1,
+        )
+        assert resp_p1["total"] == 2
+        assert {item["id"] for item in resp_p1["items"]} == {201, 202}
+        for item in resp_p1["items"]:
+            assert "payload" not in item
+
+        # 2. Scoped admin cannot filter to unauthorized property 2 -> 403
+        with pytest.raises(HTTPException) as exc_info:
+            await list_inbox_events(
+                property_id=2,
+                status=None,
+                camera_name=None,
+                received_from=None,
+                received_to=None,
+                page=1,
+                page_size=25,
+                principal=principal_prop1,
+            )
+        assert exc_info.value.status_code == 403
+
+        # 3. Status + camera + date range filters
+        filtered = await list_inbox_events(
+            property_id=1,
+            status="DEAD_LETTER",
+            camera_name="front_door",
+            received_from=base_time - timedelta(minutes=1),
+            received_to=base_time + timedelta(minutes=1),
+            page=1,
+            page_size=25,
+            principal=principal_prop1,
+        )
+        assert filtered["total"] == 1
+        assert filtered["items"][0]["id"] == 201
+        assert filtered["items"][0]["error_reason"] == "RuntimeError"
+
+        # 4. Pagination for global admin
+        page1 = await list_inbox_events(
+            property_id=None,
+            status=None,
+            camera_name=None,
+            received_from=None,
+            received_to=None,
+            page=1,
+            page_size=2,
+            principal=principal_global,
+        )
+        page2 = await list_inbox_events(
+            property_id=None,
+            status=None,
+            camera_name=None,
+            received_from=None,
+            received_to=None,
+            page=2,
+            page_size=2,
+            principal=principal_global,
+        )
+        assert page1["total"] == 3
+        assert len(page1["items"]) == 2
+        assert len(page2["items"]) == 1
+        assert page1["items"][0]["id"] == 203  # Most recent first
+
+        # 5. Metrics inbox_counts respects property_ids scoping
+        metrics_p1 = await get_mqtt_metrics(principal=principal_prop1)
+        assert metrics_p1["inbox_counts"] == {"DEAD_LETTER": 1, "PROCESSED": 1}
+
+
+# ---------------------------------------------------------------------------
+# Test Case 19: Dashboard Property-Owner MQTT Endpoints & Authorization
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_dashboard_mqtt_endpoints_owner_only_and_property_scoped(db_factory):
+    """Verify dashboard /mqtt/* endpoints allow owners, deny dispatcher/reporter, and isolate properties."""
+    from app.api.dashboard import (
+        property_mqtt_inbox,
+        property_mqtt_metrics,
+        replay_all_property_mqtt_dead_letters,
+        replay_property_mqtt_dead_letter,
+        require_property_owner,
+    )
+    from app.core.exceptions import ApplicationError
+    from app.models import Property, PropertyMembership, User
+
+    inbox_service = MQTTInboxService(session_factory=db_factory, settings=Settings())
+
+    async with db_factory() as session:
+        prop2 = Property(id=2, slug="shop-two", name="Shop Two", active=True)
+        owner = User(id=10, subject="sub-owner", email="owner@example.test", display_name="Owner", password_hash="x", active=True)
+        dispatcher = User(id=11, subject="sub-disp", email="disp@example.test", display_name="Disp", password_hash="x", active=True)
+        reporter = User(id=12, subject="sub-rep", email="rep@example.test", display_name="Rep", password_hash="x", active=True)
+        session.add_all([
+            prop2,
+            owner,
+            dispatcher,
+            reporter,
+            PropertyMembership(user_id=10, property_id=1, role="owner"),
+            PropertyMembership(user_id=11, property_id=1, role="dispatcher"),
+            PropertyMembership(user_id=12, property_id=1, role="reporter"),
+            MQTTEventInbox(
+                id=301,
+                idempotency_key="frigate:dash-1:new:1",
+                topic="frigate/events",
+                source_event_id="dash-1",
+                event_phase="new",
+                revision="1",
+                camera_name="front_door",
+                object_type="person",
+                confidence=0.9,
+                property_id=1,
+                status="DEAD_LETTER",
+                error_reason="RuntimeError",
+                last_error="Timeout",
+                payload={"raw": "hidden"},
+                occurred_at=datetime.now(timezone.utc),
+            ),
+            MQTTEventInbox(
+                id=302,
+                idempotency_key="frigate:dash-2:new:1",
+                topic="frigate/events",
+                source_event_id="dash-2",
+                event_phase="new",
+                revision="1",
+                camera_name="other_cam",
+                object_type="person",
+                confidence=0.9,
+                property_id=2,
+                status="DEAD_LETTER",
+                payload={"raw": "hidden"},
+                occurred_at=datetime.now(timezone.utc),
+            ),
+        ])
+        await session.commit()
+
+        # Non-owners (dispatcher, reporter) are denied with 403
+        for non_owner in (dispatcher, reporter):
+            with pytest.raises(ApplicationError) as exc_info:
+                await require_property_owner(property_id=1, user=non_owner, session=session)
+            assert exc_info.value.status_code == 403
+
+        # Owner is authorized for property 1, denied for property 2
+        owner_principal = await require_property_owner(property_id=1, user=owner, session=session)
+        with pytest.raises(ApplicationError) as exc_info:
+            await require_property_owner(property_id=2, user=owner, session=session)
+        assert exc_info.value.status_code == 403
+
+    with patch("app.main._mqtt_inbox_service", inbox_service):
+        metrics = await property_mqtt_metrics(property_id=1, principal=owner_principal)
+        assert metrics["inbox_counts"] == {"DEAD_LETTER": 1}
+
+        listing = await property_mqtt_inbox(
+            property_id=1,
+            status=None,
+            camera_name=None,
+            received_from=None,
+            received_to=None,
+            page=1,
+            page_size=25,
+            principal=owner_principal,
+        )
+        assert listing["total"] == 1
+        assert listing["items"][0]["id"] == 301
+
+        # Cross-property replay denied
+        with pytest.raises(ApplicationError) as exc_info:
+            await replay_property_mqtt_dead_letter(property_id=1, inbox_id=302, principal=owner_principal)
+        assert exc_info.value.status_code == 403
+
+        # Own-property single replay succeeds
+        replayed = await replay_property_mqtt_dead_letter(property_id=1, inbox_id=301, principal=owner_principal)
+        assert replayed["status"] == "ok"
+
+        # Reset 301 and test bulk replay scopes only to property 1
+        async with db_factory() as session:
+            item301 = await session.get(MQTTEventInbox, 301)
+            item301.status = "DEAD_LETTER"
+            await session.commit()
+
+        bulk = await replay_all_property_mqtt_dead_letters(property_id=1, principal=owner_principal)
+        assert bulk["replayed_count"] == 1
+        async with db_factory() as session:
+            item302 = await session.get(MQTTEventInbox, 302)
+            assert item302.status == "DEAD_LETTER"
+
+
+# ---------------------------------------------------------------------------
+# Test Case 20: Multi-Property Metrics Isolation & Global Admin Scope
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_multi_property_metrics_isolation(db_factory):
+    """Verify property owners see only DB-derived metrics for their property, while global admins see global metrics."""
+    from app.api.dashboard import property_mqtt_metrics, require_property_owner
+    from app.api.frigate import get_mqtt_metrics
+    from app.core.auth import Principal
+    from app.models import Property, PropertyMembership, User
+
+    inbox_service = MQTTInboxService(session_factory=db_factory, settings=Settings())
+    # Simulate process-wide activity from multiple tenants/reconnects
+    inbox_service.metrics.messages_received = 99
+    inbox_service.metrics.messages_duplicate = 12
+    inbox_service.metrics.messages_failed = 77
+    inbox_service.metrics.reconnect_count = 5
+
+    now = datetime.now(timezone.utc)
+    async with db_factory() as session:
+        prop2 = Property(id=2, slug="shop-two", name="Shop Two", active=True)
+        owner1 = User(id=21, subject="sub-o1", email="o1@example.test", display_name="O1", password_hash="x", active=True)
+        owner2 = User(id=22, subject="sub-o2", email="o2@example.test", display_name="O2", password_hash="x", active=True)
+        session.add_all([
+            prop2,
+            owner1,
+            owner2,
+            PropertyMembership(user_id=21, property_id=1, role="owner"),
+            PropertyMembership(user_id=22, property_id=2, role="owner"),
+            MQTTEventInbox(
+                id=401,
+                idempotency_key="frigate:iso-1:new:1",
+                topic="frigate/events",
+                source_event_id="iso-1",
+                event_phase="new",
+                revision="1",
+                camera_name="cam_p1",
+                object_type="person",
+                confidence=0.9,
+                property_id=1,
+                status="PROCESSED",
+                occurred_at=now - timedelta(seconds=2),
+                received_at=now - timedelta(seconds=1),
+                processed_at=now,
+            ),
+            MQTTEventInbox(
+                id=402,
+                idempotency_key="frigate:iso-2:new:1",
+                topic="frigate/events",
+                source_event_id="iso-2",
+                event_phase="new",
+                revision="1",
+                camera_name="cam_p2",
+                object_type="person",
+                confidence=0.9,
+                property_id=2,
+                status="DEAD_LETTER",
+                retry_count=5,
+                last_error="Classifier down",
+                occurred_at=now,
+                received_at=now,
+            ),
+            MQTTEventInbox(
+                id=403,
+                idempotency_key="frigate:iso-3:new:1",
+                topic="frigate/events",
+                source_event_id="iso-3",
+                event_phase="new",
+                revision="1",
+                camera_name="cam_p2",
+                object_type="person",
+                confidence=0.9,
+                property_id=2,
+                status="RETRY_SCHEDULED",
+                retry_count=2,
+                last_error="Transient error",
+                occurred_at=now,
+                received_at=now,
+            ),
+        ])
+        await session.commit()
+        p1_owner = await require_property_owner(property_id=1, user=owner1, session=session)
+        p2_owner = await require_property_owner(property_id=2, user=owner2, session=session)
+
+    principal_p1 = Principal(subject="adm:1", scopes=frozenset({"read"}), property_ids=frozenset({1}))
+    principal_global = Principal(subject="adm:global", scopes=frozenset({"read"}), property_ids=None)
+
+    with patch("app.main._mqtt_inbox_service", inbox_service):
+        # Dashboard owner 1 sees ONLY property 1 metrics and NO global counters
+        dash_m1 = await property_mqtt_metrics(property_id=1, principal=p1_owner)
+        assert dash_m1["inbox_counts"] == {"PROCESSED": 1}
+        assert dash_m1["metrics"]["scope"] == "property"
+        assert dash_m1["metrics"]["messages_persisted"] == 1
+        assert dash_m1["metrics"]["messages_processed"] == 1
+        assert dash_m1["metrics"]["messages_failed"] == 0
+        assert dash_m1["metrics"]["messages_dead_letter"] == 0
+        assert dash_m1["metrics"]["average_processing_latency_ms"] >= 500.0
+        assert "messages_received" not in dash_m1["metrics"]
+        assert "messages_duplicate" not in dash_m1["metrics"]
+        assert "reconnect_count" not in dash_m1["metrics"]
+
+        # Dashboard owner 2 sees ONLY property 2 metrics
+        dash_m2 = await property_mqtt_metrics(property_id=2, principal=p2_owner)
+        assert dash_m2["inbox_counts"] == {"DEAD_LETTER": 1, "RETRY_SCHEDULED": 1}
+        assert dash_m2["metrics"]["scope"] == "property"
+        assert dash_m2["metrics"]["messages_persisted"] == 2
+        assert dash_m2["metrics"]["messages_processed"] == 0
+        assert dash_m2["metrics"]["messages_failed"] == 2
+        assert dash_m2["metrics"]["messages_dead_letter"] == 1
+
+        # Frigate /mqtt-metrics also isolates property-scoped principals
+        frigate_m1 = await get_mqtt_metrics(principal=principal_p1)
+        assert frigate_m1["metrics"]["scope"] == "property"
+        assert frigate_m1["metrics"]["messages_failed"] == 0
+        assert "reconnect_count" not in frigate_m1["metrics"]
+
+        # System-wide admin retains access to global metrics
+        frigate_global = await get_mqtt_metrics(principal=principal_global)
+        assert frigate_global["metrics"]["scope"] == "global"
+        assert frigate_global["metrics"]["messages_received"] == 99
+        assert frigate_global["metrics"]["messages_duplicate"] == 12
+        assert frigate_global["metrics"]["messages_failed"] == 77
+        assert frigate_global["metrics"]["reconnect_count"] == 5
+        assert frigate_global["inbox_counts"] == {"PROCESSED": 1, "DEAD_LETTER": 1, "RETRY_SCHEDULED": 1}
+
+    # Simulate application restart with fresh zeroed in-memory counters
+    restarted_service = MQTTInboxService(session_factory=db_factory, settings=Settings())
+    with patch("app.main._mqtt_inbox_service", restarted_service):
+        restarted_m1 = await property_mqtt_metrics(property_id=1, principal=p1_owner)
+        restarted_m2 = await property_mqtt_metrics(property_id=2, principal=p2_owner)
+        assert restarted_m1["metrics"] == dash_m1["metrics"]
+        assert restarted_m1["inbox_counts"] == {"PROCESSED": 1}
+        assert restarted_m2["metrics"] == dash_m2["metrics"]
+        assert restarted_m2["inbox_counts"] == {"DEAD_LETTER": 1, "RETRY_SCHEDULED": 1}
+
+        # Global process-local counters reset on restart while DB inbox_counts persist
+        restarted_global = await get_mqtt_metrics(principal=principal_global)
+        assert restarted_global["metrics"]["messages_received"] == 0
+        assert restarted_global["inbox_counts"] == {"PROCESSED": 1, "DEAD_LETTER": 1, "RETRY_SCHEDULED": 1}

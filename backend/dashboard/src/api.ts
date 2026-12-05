@@ -69,7 +69,7 @@ export function mapTrack(track: ApiTrack): PersonTrack {
   };
 }
 
-const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL ?? '/api/v1').replace(/\/$/, '');
+const apiBaseUrl = (import.meta.env?.VITE_API_BASE_URL ?? '/api/v1').replace(/\/$/, '');
 
 export class ApiError extends Error {
   status: number;
@@ -324,4 +324,108 @@ export function allowedActions(status: string): IncidentAction[] {
   if (status === 'UNCLASSIFIED') return ['dismiss'];
   if (['RESOLVED', 'DISMISSED', 'CLOSED'].includes(status)) return ['reopen'];
   return [];
+}
+
+export type MqttInboxStatus =
+  | 'PENDING'
+  | 'PROCESSING'
+  | 'RETRY_SCHEDULED'
+  | 'PROCESSED'
+  | 'DUPLICATE'
+  | 'DEAD_LETTER';
+
+export interface MqttMetricsSnapshot {
+  scope?: 'property' | 'global';
+  messages_received?: number;
+  messages_persisted?: number;
+  messages_processed?: number;
+  messages_duplicate?: number;
+  messages_failed?: number;
+  messages_dead_letter?: number;
+  reconnect_count?: number;
+  average_ingestion_latency_ms?: number;
+  average_processing_latency_ms?: number;
+}
+
+export interface MqttMetricsResponse {
+  status: string;
+  metrics: MqttMetricsSnapshot;
+  inbox_counts: Partial<Record<MqttInboxStatus, number>>;
+}
+
+export interface MqttInboxItem {
+  id: number;
+  source_system: string;
+  source_event_id: string;
+  event_phase: string;
+  camera_name: string;
+  object_type: string;
+  confidence: number;
+  topic: string;
+  status: MqttInboxStatus;
+  retry_count: number;
+  max_retries: number;
+  property_id: number | null;
+  camera_id: number | null;
+  security_event_id: number | null;
+  error_reason: string | null;
+  last_error: string | null;
+  occurred_at: string | null;
+  received_at: string | null;
+  next_retry_at: string | null;
+  processing_started_at: string | null;
+  processed_at: string | null;
+}
+
+export interface MqttInboxPage {
+  items: MqttInboxItem[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export function fetchPropertyMqttMetrics(
+  propertyId: number,
+  signal?: AbortSignal,
+): Promise<MqttMetricsResponse> {
+  return request<MqttMetricsResponse>(`/properties/${propertyId}/mqtt/metrics`, { signal });
+}
+
+export function fetchPropertyMqttInbox(
+  propertyId: number,
+  params: {
+    status?: MqttInboxStatus | '';
+    camera_name?: string;
+    page?: number;
+    page_size?: number;
+  },
+  signal?: AbortSignal,
+): Promise<MqttInboxPage> {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.camera_name) query.set('camera_name', params.camera_name);
+  if (params.page) query.set('page', String(params.page));
+  if (params.page_size) query.set('page_size', String(params.page_size));
+  const qs = query.toString();
+  return request<MqttInboxPage>(
+    `/properties/${propertyId}/mqtt/inbox${qs ? `?${qs}` : ''}`,
+    { signal },
+  );
+}
+
+export function replayPropertyMqttDeadLetter(
+  propertyId: number,
+  inboxId: number,
+): Promise<{ status: string; message: string }> {
+  return request(`/properties/${propertyId}/mqtt/inbox/${inboxId}/replay`, {
+    method: 'POST',
+  });
+}
+
+export function replayAllPropertyMqttDeadLetters(
+  propertyId: number,
+): Promise<{ status: string; replayed_count: number }> {
+  return request(`/properties/${propertyId}/mqtt/inbox/replay-dead-letters`, {
+    method: 'POST',
+  });
 }

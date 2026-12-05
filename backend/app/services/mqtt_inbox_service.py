@@ -455,25 +455,34 @@ class MQTTInboxService:
             return await session.scalar(stmt)
 
     async def replay_dead_letter(self, inbox_id: int) -> bool:
-        """Reset a dead-letter item to PENDING for safe idempotent replay."""
+        """Atomically reset a dead-letter item to PENDING for safe idempotent replay."""
         async with self.session_factory() as session:
-            stmt = select(MQTTEventInbox).where(MQTTEventInbox.id == inbox_id)
-            item = await session.scalar(stmt)
-            if item is None or item.status != "DEAD_LETTER":
-                return False
-
-            item.status = "PENDING"
-            item.retry_count = 0
-            item.processing_started_at = None
-            item.next_retry_at = None
-            item.last_error = None
-            item.error_reason = None
+            stmt = (
+                update(MQTTEventInbox)
+                .where(
+                    MQTTEventInbox.id == inbox_id,
+                    MQTTEventInbox.status == "DEAD_LETTER",
+                )
+                .values(
+                    status="PENDING",
+                    retry_count=0,
+                    processing_started_at=None,
+                    next_retry_at=None,
+                    last_error=None,
+                    error_reason=None,
+                )
+            )
+            result = await session.execute(stmt)
             await session.commit()
-            self._work_available.set()
-            return True
+            if result.rowcount > 0:
+                self._work_available.set()
+                return True
+            return False
 
     async def replay_all_dead_letters(self, property_ids: list[int] | None = None) -> int:
         """Reset dead-letter items to PENDING, optionally constrained by authorized property_ids."""
+        if property_ids is not None and len(property_ids) == 0:
+            return 0
         async with self.session_factory() as session:
             stmt = update(MQTTEventInbox).where(MQTTEventInbox.status == "DEAD_LETTER")
             if property_ids is not None:
@@ -493,14 +502,153 @@ class MQTTInboxService:
                 self._work_available.set()
             return count
 
-    async def get_inbox_counts(self) -> dict[str, int]:
-        """Return counts of items by status."""
+    @staticmethod
+    def serialize_item(item: MQTTEventInbox) -> dict[str, Any]:
+        """Serialize an inbox row for operator/admin inspection without exposing raw payloads or secrets."""
+        last_error = item.last_error
+        if last_error is not None and len(last_error) > 500:
+            last_error = last_error[:497] + "..."
+        return {
+            "id": item.id,
+            "source_system": item.source_system,
+            "source_event_id": item.source_event_id,
+            "event_phase": item.event_phase,
+            "camera_name": item.camera_name,
+            "object_type": item.object_type,
+            "confidence": item.confidence,
+            "topic": item.topic,
+            "status": item.status,
+            "retry_count": item.retry_count,
+            "max_retries": item.max_retries,
+            "property_id": item.property_id,
+            "camera_id": item.camera_id,
+            "security_event_id": item.security_event_id,
+            "error_reason": item.error_reason,
+            "last_error": last_error,
+            "occurred_at": item.occurred_at.isoformat() if item.occurred_at else None,
+            "received_at": item.received_at.isoformat() if item.received_at else None,
+            "next_retry_at": item.next_retry_at.isoformat() if item.next_retry_at else None,
+            "processing_started_at": item.processing_started_at.isoformat() if item.processing_started_at else None,
+            "processed_at": item.processed_at.isoformat() if item.processed_at else None,
+        }
+
+    async def list_items(
+        self,
+        *,
+        property_ids: list[int] | None = None,
+        status: str | None = None,
+        camera_name: str | None = None,
+        received_from: datetime | None = None,
+        received_to: datetime | None = None,
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[MQTTEventInbox], int]:
+        """List inbox items with pagination, filters, and property scoping."""
+        if property_ids is not None and len(property_ids) == 0:
+            return [], 0
+
+        bounded_page = max(1, page)
+        bounded_page_size = max(1, min(page_size, 100))
+
+        stmt = select(MQTTEventInbox)
+        if property_ids is not None:
+            stmt = stmt.where(MQTTEventInbox.property_id.in_(property_ids))
+        if status is not None:
+            stmt = stmt.where(MQTTEventInbox.status == status)
+        if camera_name:
+            stmt = stmt.where(MQTTEventInbox.camera_name == camera_name)
+        if received_from is not None:
+            stmt = stmt.where(MQTTEventInbox.received_at >= received_from)
+        if received_to is not None:
+            stmt = stmt.where(MQTTEventInbox.received_at <= received_to)
+
         async with self.session_factory() as session:
-            stmt = select(MQTTEventInbox.status, func.count(MQTTEventInbox.id)).group_by(
-                MQTTEventInbox.status
+            total = int(
+                await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
             )
+            items = list(
+                (
+                    await session.scalars(
+                        stmt.order_by(MQTTEventInbox.received_at.desc(), MQTTEventInbox.id.desc())
+                        .offset((bounded_page - 1) * bounded_page_size)
+                        .limit(bounded_page_size)
+                    )
+                ).all()
+            )
+            return items, total
+
+    async def get_inbox_counts(self, property_ids: list[int] | None = None) -> dict[str, int]:
+        """Return counts of items by status, optionally scoped to specific properties."""
+        if property_ids is not None and len(property_ids) == 0:
+            return {}
+        async with self.session_factory() as session:
+            stmt = select(MQTTEventInbox.status, func.count(MQTTEventInbox.id))
+            if property_ids is not None:
+                stmt = stmt.where(MQTTEventInbox.property_id.in_(property_ids))
+            stmt = stmt.group_by(MQTTEventInbox.status)
             rows = (await session.execute(stmt)).all()
             return {status: count for status, count in rows}
+
+    async def get_scoped_metrics(self, property_ids: list[int]) -> dict[str, Any]:
+        """Derive property-scoped MQTT metrics strictly from persisted inbox records."""
+        if len(property_ids) == 0:
+            return {
+                "scope": "property",
+                "messages_persisted": 0,
+                "messages_processed": 0,
+                "messages_failed": 0,
+                "messages_dead_letter": 0,
+                "average_processing_latency_ms": 0.0,
+            }
+
+        counts = await self.get_inbox_counts(property_ids=property_ids)
+        persisted = sum(counts.values())
+        processed = counts.get("PROCESSED", 0)
+        dead_letter = counts.get("DEAD_LETTER", 0)
+
+        async with self.session_factory() as session:
+            failed = int(
+                await session.scalar(
+                    select(func.count(MQTTEventInbox.id)).where(
+                        MQTTEventInbox.property_id.in_(property_ids),
+                        (
+                            MQTTEventInbox.status.in_(["RETRY_SCHEDULED", "DEAD_LETTER"])
+                            | (MQTTEventInbox.retry_count > 0)
+                            | MQTTEventInbox.last_error.is_not(None)
+                        ),
+                    )
+                )
+                or 0
+            )
+            timing_rows = (
+                await session.execute(
+                    select(MQTTEventInbox.received_at, MQTTEventInbox.processed_at)
+                    .where(
+                        MQTTEventInbox.property_id.in_(property_ids),
+                        MQTTEventInbox.status == "PROCESSED",
+                        MQTTEventInbox.processed_at.is_not(None),
+                    )
+                    .order_by(MQTTEventInbox.processed_at.desc())
+                    .limit(500)
+                )
+            ).all()
+
+        latencies_ms: list[float] = []
+        for received_at, processed_at in timing_rows:
+            if received_at is not None and processed_at is not None:
+                delta_ms = (processed_at - received_at).total_seconds() * 1000.0
+                if delta_ms >= 0:
+                    latencies_ms.append(delta_ms)
+        avg_proc_ms = round(sum(latencies_ms) / len(latencies_ms), 2) if latencies_ms else 0.0
+
+        return {
+            "scope": "property",
+            "messages_persisted": persisted,
+            "messages_processed": processed,
+            "messages_failed": failed,
+            "messages_dead_letter": dead_letter,
+            "average_processing_latency_ms": avg_proc_ms,
+        }
 
     def start_worker(self) -> None:
         """Start the background inbox processor loop."""
