@@ -411,9 +411,11 @@ async def require_property_owner(
 ) -> Principal:
     """Require an authenticated property owner for admin-scoped MQTT operations."""
     membership = await session.scalar(
-        select(PropertyMembership).where(
+        select(PropertyMembership).join(Property).where(
             PropertyMembership.user_id == user.id,
             PropertyMembership.property_id == property_id,
+            PropertyMembership.active.is_(True),
+            Property.active.is_(True),
         )
     )
     if membership is None or membership.role != "owner":

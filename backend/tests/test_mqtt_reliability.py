@@ -1183,6 +1183,15 @@ async def test_dashboard_mqtt_endpoints_owner_only_and_property_scoped(db_factor
             await require_property_owner(property_id=2, user=owner, session=session)
         assert exc_info.value.status_code == 403
 
+        membership = await session.scalar(select(PropertyMembership).where(
+            PropertyMembership.user_id == owner.id, PropertyMembership.property_id == 1,
+        ))
+        membership.active = False
+        await session.flush()
+        with pytest.raises(ApplicationError) as exc_info:
+            await require_property_owner(property_id=1, user=owner, session=session)
+        assert exc_info.value.status_code == 403
+
     with patch("app.main._mqtt_inbox_service", inbox_service):
         metrics = await property_mqtt_metrics(property_id=1, principal=owner_principal)
         assert metrics["inbox_counts"] == {"DEAD_LETTER": 1}

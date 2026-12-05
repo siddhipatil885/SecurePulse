@@ -159,13 +159,21 @@ function Marshal() {
 
   async function retryQueued(force = false) {
     const accountId = accountIdRef.current;
-    if (!origin || !tokenRef.current || !accountId) return;
+    const token = tokenRef.current;
+    const currentGeneration = generation.current;
+    if (!origin || !token || !accountId) return;
     const result = await flushOfflineQueue({
       origin,
       accountId,
       force,
-      send: (path, body, method) => request(path, body, undefined, method),
+      send: (path, body, method) => {
+        if (generation.current !== currentGeneration || tokenRef.current !== token) {
+          throw new ApiResponseError('Sign in to sync pending offline updates.', 401);
+        }
+        return request(path, body, token, method);
+      },
     });
+    if (generation.current !== currentGeneration) return;
     if (result.unauthorized) {
       setError('Session expired. Sign in with the same account to sync pending offline updates.');
       return;
@@ -187,14 +195,16 @@ function Marshal() {
   }
 
   async function sendOrQueue(path: string, body: unknown, label: string, method: 'POST' | 'PUT' = 'POST') {
+    const accountId = accountIdRef.current;
+    const currentGeneration = generation.current;
     try {
       await request(path, body, undefined, method);
       return false;
     } catch (e) {
       if (e instanceof QueueFullError) throw e;
-      const accountId = accountIdRef.current;
-      if (origin && accountId && isRetryableError(e)) {
+      if (origin && accountId && generation.current === currentGeneration && isRetryableError(e)) {
         const next = await enqueueOfflineAction({ origin, accountId, path, method, body, label });
+        if (generation.current !== currentGeneration) return true;
         setQueuedCount(next.length);
         setQueueNotice(`Connection lost. Saved "${label}" to offline retry queue (${next.length} pending).`);
         return true;
@@ -236,7 +246,7 @@ function Marshal() {
     let active = true;
     const poll = async () => {
       if (!active || AppState.currentState !== 'active') return;
-      if (Date.parse(session.expires_at) <= Date.now()) { await clearSession(); return; }
+      if (Date.parse(session.expires_at) <= Date.now()) { await expireSession(); return; }
       try {
         await retryQueued(false);
         const fresh = await refresh();
@@ -459,7 +469,7 @@ function Marshal() {
     const response = await fetch(`${origin}/api/v1/marshal/assignments/${selected.id}/evidence`, {
       method: 'POST', headers: { Accept: 'application/json', Authorization: `Bearer ${tokenRef.current}`, 'X-Idempotency-Key': `field-${selected.id}-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` }, body: form,
     });
-    if (response.status === 401) { await clearSession(); throw new Error('Please sign in again.'); }
+    if (response.status === 401) { await expireSession(); throw new Error('Please sign in again.'); }
     if (!response.ok) { const body = await response.json().catch(() => null); throw new Error(body?.error?.message || 'Evidence could not be uploaded.'); }
     await refresh();
   }
