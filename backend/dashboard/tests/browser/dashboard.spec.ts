@@ -11,9 +11,26 @@ async function signIn(page, email = 'owner@example.test', expectConnected = true
   await page.getByLabel('Email', { exact: true }).fill(email);
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByLabel('Select property')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
   if (expectConnected) await expect(page.getByText('Live updates connected', { exact: true })).toBeVisible();
 }
+
+test('language dropdown translates sign-in and saves the signed-in preference', async ({ page }) => {
+  await page.goto('/');
+  const language = page.locator('.language-picker select');
+  await expect(language).toHaveValue('en');
+  await language.selectOption('hi');
+  await expect(page.getByRole('heading', { name: 'वापसी पर स्वागत है' })).toBeVisible();
+  await language.selectOption('en');
+  await signIn(page);
+  const saved = page.waitForResponse(response => response.url().endsWith('/dashboard/auth/language')
+    && response.request().method() === 'PUT' && response.request().postDataJSON().language === 'mr');
+  await language.selectOption('mr');
+  expect((await saved).ok()).toBeTruthy();
+  await expect(page.getByRole('button', { name: 'खाते मेनू' })).toBeVisible();
+  await page.reload();
+  await expect(language).toHaveValue('mr');
+});
 
 test('a linked case survives sign-in, reload and browser history', async ({ page }) => {
   await page.goto('/?property=1&view=incidents&source=camera&incident=1');
@@ -26,6 +43,7 @@ test('a linked case survives sign-in, reload and browser history', async ({ page
   await expect(caseHeading).toHaveCount(0);
   await page.goBack();
   await expect(caseHeading).toBeVisible();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByLabel('Select property').selectOption('2');
   await expect(page.getByRole('heading', { name: 'South office', exact: true })).toBeVisible();
   await expect(caseHeading).toHaveCount(0);
@@ -63,6 +81,7 @@ test('registration validates passwords, collects property details and persists a
   expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'New test residence', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
   await page.reload();
@@ -77,7 +96,7 @@ test('cross-origin cookie mutations are rejected and preserve the signed-in sess
   expect(rejected.status()).toBe(403);
   expect((await page.request.get('/api/v1/dashboard/auth/session')).status()).toBe(200);
   await page.reload();
-  await expect(page.getByLabel('Select property')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
 });
 
 test('property switching replaces cameras, incidents and details; delayed responses cannot restore previous property data', async ({ page }) => {
@@ -92,6 +111,7 @@ test('property switching replaces cameras, incidents and details; delayed respon
     await route.fulfill({ response }).catch(() => {});
   });
   await page.getByRole('button', { name: 'Refresh incidents' }).click();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByLabel('Select property').selectOption('2');
   await expect(page.getByRole('heading', { name: 'South office', exact: true })).toBeVisible();
   await page.getByRole('button', { name: /^Incidents \(/ }).click();
@@ -144,11 +164,12 @@ test('read-only membership cannot change incidents and revoked sessions return t
   expect(response.status()).toBe(403);
   await page.request.post('/api/v1/dashboard/auth/logout', { headers: { 'X-Dashboard-Request': '1' } });
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible({ timeout: 20000 });
-  await expect(page.getByLabel('Select property')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Account menu' })).toHaveCount(0);
 });
 
 test('existing owner can add a property without inheriting cameras or incidents', async ({ page }) => {
   await signIn(page);
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('button', { name: 'Add property', exact: true }).click();
   await page.getByLabel('Property name', { exact: true }).fill('Additional property');
   await page.getByLabel('Property address', { exact: true }).fill('55 Additional Road');
@@ -157,6 +178,7 @@ test('existing owner can add a property without inheriting cameras or incidents'
   await expect(page.getByText('No cameras are configured.')).toBeVisible();
   await page.getByRole('button', { name: /^Incidents \(/ }).click();
   await expect(page.getByText('0 matching incidents')).toBeVisible();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByLabel('Select property').selectOption('1');
   await expect(page.getByRole('heading', { name: 'North residence', exact: true })).toBeVisible();
 });
@@ -218,7 +240,7 @@ test('account back/cancel controls and failed sign-in/sign-out preserve the expe
   await page.getByLabel('Password', { exact: true }).fill('incorrect-password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('alert')).toBeVisible();
-  await expect(page.getByLabel('Select property')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Account menu' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Create an account', exact: true }).click();
   await page.getByLabel('Full name').fill('Test account');
   await page.getByLabel('Password', { exact: true }).fill(password);
@@ -229,14 +251,16 @@ test('account back/cancel controls and failed sign-in/sign-out preserve the expe
   await page.getByRole('button', { name: 'Already have an account? Sign in' }).click();
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByLabel('Select property')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('button', { name: 'Add property', exact: true }).click();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'North residence', exact: true })).toBeVisible();
   await page.route('**/dashboard/auth/logout', route => route.fulfill({ status: 503, json: { error: { message: 'Temporary sign-out failure' } } }));
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('alert')).toHaveText('Temporary sign-out failure');
-  await expect(page.getByLabel('Select property')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
   await page.unroute('**/dashboard/auth/logout');
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();

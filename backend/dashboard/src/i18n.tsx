@@ -10,6 +10,7 @@ const listeners = new Set<() => void>();
 const translations: Partial<Record<Language, Record<string, string>>> = {
   hi: {
     'Language': 'भाषा', 'English': 'अंग्रेज़ी', 'Hindi': 'हिन्दी', 'Marathi': 'मराठी',
+    'Account menu': 'खाता मेनू',
     'Live updates connected': 'लाइव अपडेट जुड़े हुए हैं', 'Live updates disconnected': 'लाइव अपडेट डिस्कनेक्ट हैं',
     'Property': 'संपत्ति', 'Add property': 'संपत्ति जोड़ें', 'Edit shop location': 'दुकान की लोकेशन बदलें',
     'Sign out': 'साइन आउट करें', 'Signing out…': 'साइन आउट हो रहा है…', 'Incident history': 'घटना का इतिहास',
@@ -55,6 +56,7 @@ const translations: Partial<Record<Language, Record<string, string>>> = {
   },
   mr: {
     'Language': 'भाषा', 'English': 'इंग्रजी', 'Hindi': 'हिंदी', 'Marathi': 'मराठी',
+    'Account menu': 'खाते मेनू',
     'Live updates connected': 'लाइव्ह अपडेट जोडलेले आहेत', 'Live updates disconnected': 'लाइव्ह अपडेट खंडित आहेत',
     'Property': 'मालमत्ता', 'Add property': 'मालमत्ता जोडा', 'Edit shop location': 'दुकानाचे स्थान बदला',
     'Sign out': 'साइन आउट करा', 'Signing out…': 'साइन आउट होत आहे…', 'Incident history': 'घटनेचा इतिहास',
@@ -115,11 +117,23 @@ export function useLanguage(): [Language, typeof setLanguage] {
   return [value, setLanguage];
 }
 export function LanguagePicker({ onChange }: { onChange?: (language: Language) => Promise<void> | void }) {
-  const [selected] = useLanguage();
+  const [selected, changeLanguage] = useLanguage();
   const [error, setError] = useState(false);
-  return <div role="group" aria-label={t('Language', selected)} className="language-picker">
-    {(['en', 'hi', 'mr'] as Language[]).map(value => <button type="button" key={value} aria-pressed={selected === value}
-      onClick={() => { setLanguage(value); setError(false); void Promise.resolve(onChange?.(value)).catch(() => setError(true)); }}>{t(value === 'en' ? 'English' : value === 'hi' ? 'Hindi' : 'Marathi', selected)}</button>)}
+  async function selectLanguage(value: Language) {
+    changeLanguage(value);
+    setError(false);
+    try { await onChange?.(value); }
+    catch { setError(true); }
+  }
+  return <div className="language-picker">
+    <label>
+      {t('Language', selected)}
+      <select value={selected} onChange={event => void selectLanguage(event.target.value as Language)}>
+        <option value="en" lang="en">English</option>
+        <option value="hi" lang="hi">हिन्दी</option>
+        <option value="mr" lang="mr">मराठी</option>
+      </select>
+    </label>
     {error && <span role="alert">{t('Could not synchronize language preference.', selected)}</span>}
   </div>;
 }

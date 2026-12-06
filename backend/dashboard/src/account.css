@@ -16,10 +16,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .text-button { background: transparent; border: 0; color: var(--accent-blue); padding-left: 0; }
 .field-hint, .account-email { color: #83a8b1; font-size: .85rem; }
 [role="alert"] { color: #ffb4b4; }
-.account-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--border-subtle); background: #0a141d; }
-.account-toolbar > div { margin-right: auto; }
 .account-email { display: block; }
-.account-toolbar select { min-width: 200px; max-width: 380px; }
 .property-context, .global-error { padding: 16px 24px 0; }
 .property-context h1 { font-size: 1.3rem; }
 .property-context p { font-size: .85rem; }
@@ -42,8 +39,4 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .history-list li { margin: 12px 0; }
 .evidence-media { max-width: 100%; max-height: 350px; margin-top: 10px; }
 .panel-content button.incident-link { margin-top: 6px; padding: 4px 8px; font-size: .8rem; }
-@media (max-width: 900px) { .incident-layout { grid-template-columns: 1fr; } .account-toolbar { align-items: stretch; } }
-.language-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.language-picker button { min-height: 40px; padding: 8px 12px; }
-.language-picker button[aria-pressed="true"] { outline: 2px solid #0f766e; outline-offset: 1px; }
-@media (max-width: 520px) { .language-picker { width: 100%; } .account-toolbar .language-picker { order: 4; } }
+@media (max-width: 900px) { .incident-layout { grid-template-columns: 1fr; } }

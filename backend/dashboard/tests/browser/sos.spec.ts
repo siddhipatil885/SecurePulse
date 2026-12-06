@@ -6,6 +6,7 @@ test('owner saves shop, sends one-tap SOS, adds evidence and revokes a physical 
   await page.getByLabel('Password', { exact: true }).fill('Dashboard-test-pass123');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('button', { name: 'SOS — dispatch to shop' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('button', { name: 'Edit shop location' }).click();
   await page.getByLabel('Shop latitude').fill('18.52'); await page.getByLabel('Shop longitude').fill('73.85');
   await page.getByRole('button', { name: 'Save property' }).click();

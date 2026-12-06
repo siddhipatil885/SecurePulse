@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SecurePulse dashboard navigation</title>
+<style>
+  :root{--ink:#111;--muted:#666;--line:#ddd;--accent:#0b5fff;--ok:#0a7d33;--warn:#b45309;--bad:#b91c1c;--bg:#fafafa;--card:#fff}
+  *{box-sizing:border-box;margin:0}
+  body{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);padding:48px 24px;max-width:880px;margin:0 auto}
+  h1{font-size:28px;letter-spacing:-.02em}
+  h2{font-size:20px;margin:48px 0 8px;padding-top:24px;border-top:1px solid var(--line)}
+  h3{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:28px 0 12px}
+  .meta{color:var(--muted);font-size:14px;margin:6px 0 4px}
+  .skills{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0 0}
+  .chip{font-size:13px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--card)}
+  .flow{list-style:none;padding:0;margin:16px 0}
+  .flow>li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;position:relative}
+  .flow>li+li{margin-top:34px}
+  .flow>li+li::before{content:"";position:absolute;top:-27px;left:32px;width:2px;height:20px;background:var(--accent)}
+  .flow>li+li::after{content:"";position:absolute;top:-12px;left:28px;border:5px solid transparent;border-top-color:var(--accent)}
+  .step-n{display:inline-block;font-size:12px;font-weight:700;color:var(--accent);border:1.5px solid var(--accent);border-radius:999px;padding:1px 9px;margin-right:8px;vertical-align:1px}
+  .step-t{font-weight:650}
+  .step-d{color:var(--muted);font-size:14px;margin-top:6px}
+  .cta{font-size:13px;margin-top:8px}
+  .cta b{color:var(--ok)}
+  .branch{font-size:13px;margin-top:8px;padding:8px 12px;background:#f4f6ff;border-left:3px solid var(--accent);border-radius:0 6px 6px 0}
+  table{border-collapse:collapse;width:100%;font-size:14px;background:var(--card)}
+  th,td{text-align:left;padding:9px 12px;border:1px solid var(--line);vertical-align:top}
+  th{background:var(--bg);font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  .pass{color:var(--ok);font-weight:650}.warn{color:var(--warn);font-weight:650}.fail{color:var(--bad);font-weight:650}
+  .overflow{overflow-x:auto}
+  footer{margin-top:56px;padding-top:16px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+  @media print{body{background:#fff;padding:0}.flow>li{break-inside:avoid}}
+</style>
+</head>
+<body>
+<h1>SecurePulse dashboard navigation</h1>
+<p class="meta">December 6, 2026 · Dashboard language and account controls</p>
+<div class="skills"><span class="chip">flow-navigation</span></div>
+
+<h2>Change language</h2>
+<ol class="flow">
+  <li>
+    <span class="step-n">1</span><span class="step-t">Sign-in or dashboard</span>
+    <p class="step-d">The Language dropdown shows the current choice and lists English, हिन्दी and मराठी in their own scripts.</p>
+    <p class="cta"><b>Select a language</b> to update the visible labels and save the preference in this browser.</p>
+    <p class="branch">The dashboard also saves the preference to the signed-in account. A failed sync displays an alert next to the dropdown.</p>
+  </li>
+</ol>
+<h3>Screen inventory</h3>
+<div class="overflow"><table>
+  <tr><th>Screen</th><th>Purpose</th><th>Primary action</th><th>States</th></tr>
+  <tr><td>Sign-in and dashboard</td><td>Change the interface language.</td><td>Choose an option.</td><td>Current choice stays visible. A server sync failure appears beside the dropdown.</td></tr>
+</table></div>
+<h3>Navigation audit</h3>
+<div class="overflow"><table>
+  <tr><th>Check</th><th>Verdict</th><th>Details</th></tr>
+  <tr><td>Hover-only dropdown</td><td class="pass">Pass</td><td>The native dropdown supports click, touch and keyboard input.</td></tr>
+  <tr><td>Back closes a dropdown</td><td class="pass">Pass</td><td>Changing language leaves browser history intact.</td></tr>
+</table></div>
+
+<h2>Manage the account and property</h2>
+<ol class="flow">
+  <li>
+    <span class="step-n">1</span><span class="step-t">Dashboard header</span>
+    <p class="cta"><b>Open Account menu</b> to see the signed-in account and property controls.</p>
+  </li>
+  <li>
+    <span class="step-n">2</span><span class="step-t">Account menu</span>
+    <p class="cta"><b>Select a property</b> to load that property's workspace.</p>
+    <p class="branch">Add property opens the creation form. Property owners can open Edit shop location. Sign out returns to sign-in.</p>
+  </li>
+</ol>
+<h3>Screen inventory</h3>
+<div class="overflow"><table>
+  <tr><th>Screen</th><th>Purpose</th><th>Primary action</th><th>States</th></tr>
+  <tr><td>Account menu</td><td>Manage property and session.</td><td>Switch property.</td><td>The selector appears when a property is assigned. Sign out displays progress during the request and leaves the retry available on failure.</td></tr>
+</table></div>
+<h3>Navigation audit</h3>
+<div class="overflow"><table>
+  <tr><th>Check</th><th>Verdict</th><th>Details</th></tr>
+  <tr><td>Hover-only dropdown</td><td class="pass">Pass</td><td>The button opens with click, tap or keyboard. Escape and outside clicks close it.</td></tr>
+  <tr><td>Back closes a dropdown</td><td class="pass">Pass</td><td>Opening the menu leaves history intact. Selecting a property updates the workspace URL.</td></tr>
+  <tr><td>Icon-only primary navigation</td><td class="pass">Pass</td><td>Dashboard destinations keep their visible labels. The hamburger button has the accessible name Account menu.</td></tr>
+</table></div>
+</body>
+</html>

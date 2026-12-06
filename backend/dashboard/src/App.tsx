@@ -1,10 +1,11 @@
 import Dashboard from './components/Dashboard'
 import { useEffect, useState } from 'react'
 import { AccountFlow, PropertyForm } from './components/AccountFlow'
+import { AccountMenu } from './components/AccountMenu'
 import { ApiError, request, resetSessionRequests } from './api'
 import type { Profile } from './api'
 import './account.css'
-import { getLanguage, hasStoredLanguage, LanguagePicker, setLanguage, t, useLanguage } from './i18n'
+import { getLanguage, hasStoredLanguage, LanguagePicker, setLanguage } from './i18n'
 import { linkedProperty, writeWorkspace } from './workspaceLocation'
 
 function savedProperty(user: Profile): number | null {
@@ -21,7 +22,6 @@ function saveProperty(user: Profile, id: number | null) {
 }
 
 function App() {
-  const [language] = useLanguage();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [adding, setAdding] = useState(false);
@@ -88,15 +88,21 @@ function App() {
   if (!profile) return <><AccountFlow onSignedIn={user => { resetSessionRequests(); setProfile(user); setSelected(savedProperty(user)); setNotice(''); setError(''); if (hasStoredLanguage()) void request('/auth/language', { method: 'PUT', body: JSON.stringify({ language: getLanguage() }) }); }} registrationEnabled={config.registration_enabled} authEnabled={config.auth_enabled} notice={notice || error} />
     {error && <button className="retry-server" onClick={() => window.location.reload()}>Retry connection</button>}</>;
   return <>
-    <div className="account-toolbar"><div><strong>{profile.name}</strong><span className="account-email">{profile.email}</span></div>
+    <header className="account-toolbar">
+      <AccountMenu profile={profile} property={property} loggingOut={loggingOut}
+        onSelectProperty={id => {
+          writeWorkspace(id);
+          setSelected(id);
+          saveProperty(profile, id);
+          setAdding(false);
+          setEditing(false);
+          setError('');
+        }}
+        onAddProperty={() => { setAdding(true); setEditing(false); }}
+        onEditProperty={() => { setEditing(true); setAdding(false); }}
+        onLogout={() => void logout()} />
       <LanguagePicker onChange={language => request('/auth/language', { method: 'PUT', body: JSON.stringify({ language }) }).then(() => undefined)} />
-      <label>{t('Property', language)}<select aria-label={t('Select property', language)} value={property?.id ?? ''} onChange={e => { const id = Number(e.target.value); writeWorkspace(id); setSelected(id); saveProperty(profile, id); setAdding(false); setEditing(false); setError(''); }}>
-        {profile.properties.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select></label>
-      <button onClick={() => { setAdding(true); setEditing(false); }}>{t('Add property', language)}</button>
-      {property?.role === 'owner' && <button onClick={() => { setEditing(true); setAdding(false); }}>{t('Edit shop location', language)}</button>}
-      <button disabled={loggingOut} onClick={() => void logout()}>{loggingOut ? 'Signing out…' : 'Sign out'}</button>
-    </div>
+    </header>
     {error && <p role="alert" className="global-error">{error}</p>}
     {notice && <p role="status" className="property-context">{notice}</p>}
     {adding || editing || !property

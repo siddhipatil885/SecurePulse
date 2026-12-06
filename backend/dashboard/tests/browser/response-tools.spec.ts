@@ -14,7 +14,7 @@ async function openIncident(page: Page, accept = true) {
   await page.getByLabel('Email', { exact: true }).fill('owner@example.test');
   await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(page.getByLabel('Select property')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
   const ownerLogin = await page.request.post('/api/v1/auth/login', { data: { email: 'owner@example.test', password } });
   const owner = { Authorization: `Bearer ${(await ownerLogin.json()).access_token}` };
   const created = await page.request.post('/api/v1/reporter/incidents', { headers: { ...owner, 'X-Idempotency-Key': 'response-tools-report' },
@@ -129,6 +129,7 @@ test('report errors allow retry and a property switch cancels a pending export',
   await page.getByRole('button', { name: 'Download incident report', exact: true }).click();
   await requested;
   await expect(page.getByRole('button', { name: 'Preparing report…', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByLabel('Select property').selectOption('2');
   await expect(page.getByRole('heading', { name: 'South office', exact: true })).toBeVisible();
   release();

@@ -23,10 +23,12 @@ test('perimeter zones save, reload, clear, and stay within their selected proper
   await expect(save).toBeEnabled();
   expect(JSON.parse(await input.inputValue())[0].external_id).toBe('demo-restricted');
   expect(JSON.parse(await input.inputValue())[0].id).toBeUndefined();
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByLabel('Select property').selectOption('2');
   await page.getByRole('button', { name: 'Perimeter policy', exact: true }).click();
   await expect(save).toBeEnabled();
   await expect(input).toHaveValue('[]');
+  await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByLabel('Select property').selectOption('1');
   await page.getByRole('button', { name: 'Perimeter policy', exact: true }).click();
   await expect(save).toBeEnabled();
