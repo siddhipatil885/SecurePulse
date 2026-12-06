@@ -14,6 +14,7 @@ import { EvidencePhoto, type Evidence } from './EvidencePhoto';
 import { registerMarshalPush, unregisterMarshalPush } from './push';
 import { startActiveLocationTracking, stopActiveLocationTracking, startDutyLocationTracking, stopDutyLocationTracking } from './activeLocation';
 import { LanguageBoot, LanguagePicker, speakEmergency, useLanguage } from './localization';
+import { RetryKeyRegistry } from './retryKeys';
 
 type Workspace = { property_id: number; property_name: string; service_area: string | null; on_duty: boolean; available: boolean; verification_status: string; territory?: { property_id: number; property_name: string; primary: boolean }[] };
 type TeamMember = { assignment_id: number; marshal_profile_id: number; name: string | null; status: string; role: string | null };
@@ -21,6 +22,7 @@ type NearbyMarshal = { marshal_profile_id: number; name: string | null; distance
 type Job = { id: number; property_name: string; cross_property?: boolean; distance_m?: number | null; eta_seconds?: number | null; status: string; version: number; incident_type: string; severity: string | null; description: string | null; address: string | null; latitude: number | null; longitude: number | null; expires_at: string; required_capabilities?: string[]; team_key?: string | null; team_role?: string | null; team?: TeamMember[]; evidence?: Evidence[]; timeline?: { id: number; status: string; note: string | null; at: string }[] };
 type ChatMessage = { id: number; sender: string; body: string; created_at: string; mine: boolean };
 type Session = { access_token: string; expires_at: string };
+type PendingEvidence = { assignmentId: number; asset: ImagePicker.ImagePickerAsset };
 const origin = process.env.EXPO_PUBLIC_SERVER_URL?.trim().replace(/\/+$/, '');
 const storageKey = 'securepulse.marshal.session.v1';
 const names: Record<string, string> = { OFFERED: 'New assignment', ACCEPTED: 'Accepted', EN_ROUTE: 'On the way', ON_SCENE: 'Arrived', INVESTIGATING: 'Investigation', PENDING_REVIEW: 'Supervisor review', COMPLETED: 'Closed', DECLINED: 'Declined', EXPIRED: 'Offer expired', CANCELLED: 'Cancelled' };
@@ -52,6 +54,7 @@ function Marshal() {
   const [note, setNote] = useState('');
   const [nearby, setNearby] = useState<NearbyMarshal[]>([]);
   const [selectedBackups, setSelectedBackups] = useState<number[]>([]);
+  const [pendingEvidence, setPendingEvidence] = useState<PendingEvidence | null>(null);
   const [teamRole, setTeamRole] = useState('');
   const [chat, setChat] = useState<ChatMessage[]>([]);
   const [chatDraft, setChatDraft] = useState('');
@@ -69,6 +72,7 @@ function Marshal() {
   const historyPageRef = useRef(1);
   const refreshRevision = useRef(0);
   const spokenNotificationIds = useRef(new Set<string>());
+  const retryKeys = useRef(new RetryKeyRegistry()).current;
   tokenRef.current = session?.access_token ?? null;
   selectedRef.current = selected?.id ?? null;
   historyPageRef.current = historyPage;
@@ -79,6 +83,7 @@ function Marshal() {
     selectedRef.current = null;
     setHistoryPage(1); setMoreHistory(false); setTab('jobs');
     setNearby([]); setSelectedBackups([]); setTeamRole(''); setPushMessage(null);
+    retryKeys.clear(); setPendingEvidence(null); setChatDraft('');
     await stopActiveLocationTracking().catch(() => undefined);
     setSession(null); setWorkspace(null); setJobs([]); setJobsLoaded(false); setHistory([]); setSelected(null); setNote(''); setSynced(null);
     await SecureStore.deleteItemAsync(storageKey);
@@ -327,30 +332,49 @@ function Marshal() {
     setNote(''); await refresh();
   }
 
+  async function uploadEvidence(pending: PendingEvidence) {
+    if (!origin) return;
+    const channel = `evidence:${pending.assignmentId}`;
+    const fingerprint = pending.asset.uri;
+    const idempotencyKey = `field-${pending.assignmentId}-${retryKeys.get(channel, fingerprint)}`;
+    const filename = pending.asset.fileName || pending.asset.uri.split('/').pop() || `field-${Date.now()}`;
+    const type = pending.asset.mimeType || (filename.toLowerCase().endsWith('.png') ? 'image/png' : filename.toLowerCase().match(/\.(mp4|mov)$/) ? 'video/mp4' : 'image/jpeg');
+    const form = new FormData();
+    form.append('file', { uri: pending.asset.uri, name: filename, type } as any);
+    const response = await fetch(`${origin}/api/v1/marshal/assignments/${pending.assignmentId}/evidence`, {
+      method: 'POST', headers: { Accept: 'application/json', Authorization: `Bearer ${tokenRef.current}`, 'X-Idempotency-Key': idempotencyKey }, body: form,
+    });
+    if (response.status === 401) { await clearSession(); throw new Error('Please sign in again.'); }
+    if (!response.ok) { const body = await response.json().catch(() => null); throw new Error(body?.error?.message || 'Evidence could not be uploaded.'); }
+    retryKeys.complete(channel, fingerprint);
+    setPendingEvidence(current => current?.assignmentId === pending.assignmentId && current.asset.uri === fingerprint ? null : current);
+    await refresh();
+  }
+
   async function captureEvidence(kind: 'photo' | 'video' | 'library') {
-    if (!selected || !origin) return;
+    if (!selected || !origin || pendingEvidence) return;
     const permission = kind === 'library' ? await ImagePicker.requestMediaLibraryPermissionsAsync() : await ImagePicker.requestCameraPermissionsAsync();
     if (!permission.granted) throw new Error('Allow camera or photo-library access to attach evidence.');
     const options: ImagePicker.ImagePickerOptions = { mediaTypes: kind === 'photo' ? ['images'] : kind === 'video' ? ['videos'] : ['images', 'videos'], quality: .8, ...(kind === 'video' ? { videoMaxDuration: 60 } : {}) };
     const result = kind === 'library' ? await ImagePicker.launchImageLibraryAsync(options) : await ImagePicker.launchCameraAsync(options);
     if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
-    const filename = asset.fileName || asset.uri.split('/').pop() || `field-${Date.now()}`;
-    const type = asset.mimeType || (filename.toLowerCase().endsWith('.png') ? 'image/png' : filename.toLowerCase().match(/\.(mp4|mov)$/) ? 'video/mp4' : 'image/jpeg');
-    const form = new FormData();
-    form.append('file', { uri: asset.uri, name: filename, type } as any);
-    const response = await fetch(`${origin}/api/v1/marshal/assignments/${selected.id}/evidence`, {
-      method: 'POST', headers: { Accept: 'application/json', Authorization: `Bearer ${tokenRef.current}`, 'X-Idempotency-Key': `field-${selected.id}-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` }, body: form,
-    });
-    if (response.status === 401) { await clearSession(); throw new Error('Please sign in again.'); }
-    if (!response.ok) { const body = await response.json().catch(() => null); throw new Error(body?.error?.message || 'Evidence could not be uploaded.'); }
-    await refresh();
+    const pending = { assignmentId: selected.id, asset: result.assets[0] };
+    setPendingEvidence(pending);
+    await uploadEvidence(pending);
+  }
+
+  async function retryEvidence() {
+    if (!pendingEvidence || pendingEvidence.assignmentId !== selected?.id) return;
+    await uploadEvidence(pendingEvidence);
   }
 
   async function sendChat() {
     if (!selected || !chatDraft.trim()) return;
     const body = chatDraft.trim();
-    await request(`marshal/assignments/${selected.id}/messages`, { body, client_message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` });
+    const channel = `chat:${selected.id}`;
+    const clientMessageId = `msg-${retryKeys.get(channel, body)}`;
+    await request(`marshal/assignments/${selected.id}/messages`, { body, client_message_id: clientMessageId });
+    retryKeys.complete(channel, body);
     if (selectedRef.current !== selected.id) return;
     setChatDraft(current => current.trim() === body ? '' : current);
     const result = await request(`marshal/assignments/${selected.id}/messages`);
@@ -366,10 +390,13 @@ function Marshal() {
 
   async function requestBackup() {
     if (!selected || selectedBackups.length === 0) return;
+    const channel = `backup:${selected.id}`;
+    const fingerprint = selectedBackups.slice().sort((a, b) => a - b).join(',');
     await request(`marshal/assignments/${selected.id}/backup`, {
       marshal_profile_ids: selectedBackups,
-      idempotency_key: `backup-${selected.id}-${Date.now()}`,
+      idempotency_key: `backup-${selected.id}-${retryKeys.get(channel, fingerprint)}`,
     });
+    retryKeys.complete(channel, fingerprint);
     setNearby([]); setSelectedBackups([]); await refresh();
   }
 
@@ -418,7 +445,9 @@ function Marshal() {
       {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Need another marshal?</Text><Text style={s.muted}>Find available responders near your latest location and invite them to this incident.</Text><Button secondary label="Find nearby marshals" disabled={busy} onPress={() => void run(findNearby)} />{nearby.map(candidate => <Pressable key={candidate.marshal_profile_id} accessibilityRole="checkbox" accessibilityState={{ checked: selectedBackups.includes(candidate.marshal_profile_id) }} onPress={() => setSelectedBackups(current => current.includes(candidate.marshal_profile_id) ? current.filter(id => id !== candidate.marshal_profile_id) : [...current, candidate.marshal_profile_id])} style={s.row}><Text style={s.body}>{selectedBackups.includes(candidate.marshal_profile_id) ? 'â˜‘' : 'â–¡'}  {candidate.name || `Marshal ${candidate.marshal_profile_id}`}</Text><Text style={s.muted}>{candidate.distance_m === null ? 'Distance unavailable' : `${(candidate.distance_m / 1000).toFixed(1)} km`}</Text></Pressable>)}{selectedBackups.length > 0 && <Button label={`Request backup (${selectedBackups.length})`} disabled={busy} onPress={() => void run(requestBackup)} />}</View>}
       {['OFFERED', 'ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING', 'PENDING_REVIEW', 'COMPLETED'].includes(selected.status) && <View style={s.card}><Text style={s.title}>Incident evidence</Text><Text style={s.muted}>Review the scene carefully. A person in an image is not a confirmed threat.</Text>
         {selected.evidence?.length ? selected.evidence.map(item => <EvidencePhoto key={`${item.source || 'incident'}:${selected.id}:${item.id}`} assignmentId={selected.id} item={item} origin={origin!} token={session.access_token} request={request} />) : <Text style={s.muted}>No evidence has been attached.</Text>}
-        {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(selected.status) && <View style={s.gap}><Button secondary label="Take photo" disabled={busy} onPress={() => void run(() => captureEvidence('photo'))} /><Button secondary label="Record video" disabled={busy} onPress={() => void run(() => captureEvidence('video'))} /><Button secondary label="Choose from phone" disabled={busy} onPress={() => void run(() => captureEvidence('library'))} /></View>}
+        {pendingEvidence?.assignmentId === selected.id && <View style={s.gap}><Text style={s.muted}>This upload was not confirmed. Retrying uses the same request ID, so a completed upload will not be added twice.</Text><Button label="Retry evidence upload" disabled={busy} onPress={() => void run(retryEvidence)} /></View>}
+        {pendingEvidence && pendingEvidence.assignmentId !== selected.id && <Text style={s.muted}>Retry the pending evidence upload for response #{pendingEvidence.assignmentId} before adding evidence here.</Text>}
+        {['ACCEPTED', 'EN_ROUTE', 'ON_SCENE', 'INVESTIGATING'].includes(selected.status) && !pendingEvidence && <View style={s.gap}><Button secondary label="Take photo" disabled={busy} onPress={() => void run(() => captureEvidence('photo'))} /><Button secondary label="Record video" disabled={busy} onPress={() => void run(() => captureEvidence('video'))} /><Button secondary label="Choose from phone" disabled={busy} onPress={() => void run(() => captureEvidence('library'))} /></View>}
       </View>}
       {selected.status === 'OFFERED' ? <View style={s.card}><Text style={s.title}>{readable(selected.incident_type)} emergency offer</Text>{selected.cross_property && <Text style={s.tag}>CROSS-PROPERTY ASSIGNMENT</Text>}<Text style={s.body}>From {selected.property_name}</Text><Text style={s.muted}>{selected.address || 'Incident address not supplied'}</Text><Text style={s.muted}>{selected.distance_m == null ? 'Distance unavailable' : `${(selected.distance_m / 1000).toFixed(1)} km away`}{selected.eta_seconds == null ? '' : ` Â· ETA ${Math.max(1, Math.round(selected.eta_seconds / 60))} min`}</Text><Text style={s.body}>{selected.description || 'No additional incident details supplied.'}</Text><Text style={s.muted}>{Math.max(0, Math.ceil((Date.parse(selected.expires_at) - now) / 1000))} seconds left to accept</Text>
         <Button label="Accept response" disabled={busy || Date.parse(selected.expires_at) <= now} onPress={() => void run(() => update('accept'))} />

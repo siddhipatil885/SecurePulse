@@ -6,6 +6,7 @@ from sqlalchemy import Integer, String, case, cast, func, literal, null, or_, se
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ApplicationError
+from app.domain.operator_guidance import operator_guidance
 from app.models import (Assignment, AssignmentEvent, AuditRecord, Camera, Evidence, MarshalEvidence, MarshalLocationHistory,
     IncidentStatusHistory, NotificationOutbox, Property, ReporterIncident,
     ReporterIncidentEvidence, ReporterIncidentTimeline, SecurityEvent, User)
@@ -49,11 +50,14 @@ class CaseService:
 
     def summary(self, item, source: str, assignment=None) -> CaseSummary:
         camera = source == "camera"
+        severity = item.severity if camera else ("CRITICAL" if item.incident_type == "SOS" else None)
+        guidance = operator_guidance(severity)
         return CaseSummary(
             key=f"{source}:{item.id}", source=source, source_id=item.id, property_id=item.property_id,
             incident_type=item.event_type if camera else item.incident_type,
             status=normalized_status(item.status), source_status=item.status,
-            severity=item.severity if camera else ("CRITICAL" if item.incident_type == "SOS" else None),
+            severity=severity, priority=guidance.priority,
+            recommended_action=guidance.recommended_action,
             occurred_at=item.timestamp if camera else item.created_at,
             description=item.reason if camera else item.description,
             camera_id=item.camera_id if camera else None,
@@ -159,6 +163,8 @@ class CaseService:
             key = ("camera", item.security_event_id) if item.security_event_id is not None else ("reporter", item.reporter_incident_id)
             latest.setdefault(key, item)
         items = [CaseSummary(**row, key=f"{row['source']}:{row['source_id']}",
+            priority=operator_guidance(row["severity"]).priority,
+            recommended_action=operator_guidance(row["severity"]).recommended_action,
             latest_assignment=OfferView.model_validate(latest[(row["source"], row["source_id"])])
             if (row["source"], row["source_id"]) in latest else None) for row in rows]
         return CasePage(items=items, total=total, page=page, page_size=page_size)

@@ -92,6 +92,11 @@ request nearby backup, coordinate in a shared chat, assign task labels, capture
 photos or videos, and upload field evidence. Incident and field media use
 short-lived authenticated grants. Supervisors review the investigation and
 either close the incident or return it to the marshal.
+If a chat, backup request or evidence upload loses its response, retrying while
+the app remains open reuses the same idempotency key. The message draft and an
+unconfirmed evidence file remain available for retry. These pending requests are
+in memory and do not survive force-stop or app restart; verify that recovery on
+physical devices before treating it as process-restart recovery.
 Navigation opens an external maps app using the supplied coordinates or property
 address. During active assignments, the app requests foreground and background
 location access and requests high-accuracy points every five seconds, including
@@ -111,6 +116,7 @@ development/release build; Expo Go cannot verify either background service.
 
 ```sh
 npm run typecheck
+npm run test:recovery
 npx expo-doctor@latest
 npx expo export --platform android --platform ios --output-dir dist
 # from backend/

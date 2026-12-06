@@ -15,6 +15,7 @@ export interface Assignment {
 export interface CaseSummary {
   key: string; source: CaseSource; source_id: number; property_id: number;
   incident_type: string; status: string; source_status: string; severity: string | null;
+  priority: string; recommended_action: string;
   occurred_at: string; description: string | null; camera_id: number | null;
   latest_assignment: Assignment | null;
 }

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.domain.events import DetectionEvent
+from app.domain.operator_guidance import operator_guidance
 from app.domain.security import SecurityContext, SecurityDecision
 from app.integrations.security_engine import SecurityEngine, SecurityEngineError
 from app.models.camera import Camera
@@ -362,6 +363,7 @@ class EventProcessor:
         revision: str,
     ) -> None:
         correlation_id = self._correlation_id(detection, lifecycle, revision)
+        guidance = operator_guidance(event.severity)
         await self._add(
             IncidentStatusHistory(
                 security_event_id=event.id,
@@ -386,6 +388,8 @@ class EventProcessor:
                         "camera_id": event.camera_id,
                         "severity": event.severity,
                         "event_type": event.event_type,
+                        "priority": guidance.priority,
+                        "recommended_action": guidance.recommended_action,
                     },
                 )
             )
@@ -394,6 +398,7 @@ class EventProcessor:
 
     async def _queue_external_alerts(self, event):
         incident_key = event.incident_key or str(event.id)
+        guidance = operator_guidance(event.severity)
         for destination in dict.fromkeys(self.alert_routing_destinations):
             digest = hashlib.sha256(f"{incident_key}:{destination}".encode()).hexdigest()
             key = f"incident:{digest}:external"
@@ -402,7 +407,9 @@ class EventProcessor:
             await self._add(NotificationOutbox(property_id=event.property_id, security_event_id=event.id,
                 kind='INCIDENT_EXTERNAL_ALERT', destination=destination, dedupe_key=key, status='PENDING',
                 payload={'incident_id': event.id, 'camera_id': event.camera_id, 'severity': event.severity,
-                         'event_type': event.event_type, 'reason': event.reason}))
+                         'event_type': event.event_type, 'reason': event.reason,
+                         'priority': guidance.priority,
+                         'recommended_action': guidance.recommended_action}))
 
     async def _apply_correlated_decision(
         self,
@@ -429,6 +436,7 @@ class EventProcessor:
         incident.event_type = decision.event_type
         incident.score = decision.score
         incident.reason = decision.reason
+        guidance = operator_guidance(incident.severity)
         correlation_id = self._correlation_id(
             detection, "severity_escalation", str(decision.metadata.get("policy_version", "0"))
         )
@@ -440,6 +448,8 @@ class EventProcessor:
                      "new_severity": decision.severity,
                      "previous_event_type": previous_event_type,
                      "new_event_type": decision.event_type, "reason": decision.reason,
+                     "priority": guidance.priority,
+                     "recommended_action": guidance.recommended_action,
                      "policy_version": decision.metadata.get("policy_version")}))
         digest = hashlib.sha256((incident.incident_key or str(incident.id)).encode()).hexdigest()
         await self._add(NotificationOutbox(property_id=incident.property_id,
@@ -449,6 +459,8 @@ class EventProcessor:
             payload={"incident_id": incident.id, "previous_severity": previous_severity,
                      "severity": decision.severity, "event_type": decision.event_type,
                      "reason": decision.reason,
+                     "priority": guidance.priority,
+                     "recommended_action": guidance.recommended_action,
                      "policy_version": decision.metadata.get("policy_version")}))
         if incident.severity in {"HIGH", "CRITICAL"}:
             if previous_severity not in {'HIGH', 'CRITICAL'}:

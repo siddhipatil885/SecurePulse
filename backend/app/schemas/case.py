@@ -20,6 +20,8 @@ class CaseSummary(BaseModel):
     status: str
     source_status: str
     severity: str | None
+    priority: str
+    recommended_action: str
     occurred_at: datetime
     description: str | None
     camera_id: int | None

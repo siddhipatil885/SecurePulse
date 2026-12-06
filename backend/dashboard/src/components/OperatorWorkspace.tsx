@@ -157,6 +157,7 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
     {detail && data && !error && <>
       <dl><dt>Reference</dt><dd>{detail.key}</dd>{detail.source === 'reporter' && <><dt>Property</dt><dd>{detail.property_name || `Property #${detail.property_id}`}{detail.property_address ? ` · ${detail.property_address}` : ''}</dd></>}<dt>Type</dt><dd>{detail.incident_type.replaceAll('_', ' ')}</dd>
         <dt>Status</dt><dd>{detail.status}</dd><dt>Severity</dt><dd>{detail.severity || 'Not assigned'}</dd>
+        <dt>Operator priority</dt><dd>{detail.priority}</dd><dt>Recommended action</dt><dd>{detail.recommended_action}</dd>
         <dt>Reported</dt><dd>{date(detail.occurred_at)}</dd><dt>Location</dt><dd>{detail.location.address || 'Address not provided'}</dd>
         {detail.location.latitude !== null && <><dt>{detail.location.source === 'reporter' ? 'Dispatch destination (reporter current GPS)' : 'Dispatch destination (property/shop)'}</dt><dd>{detail.location.latitude}, {detail.location.longitude}{detail.location.accuracy_metres != null ? ` · accuracy ±${Math.round(detail.location.accuracy_metres)} m` : ''}</dd></>}
         {detail.source === 'reporter' && <><dt>Reporter</dt><dd>{detail.reporter_name || 'Name unavailable'}{detail.reporter_email ? ` · ${detail.reporter_email}` : ''}</dd></>}
@@ -296,7 +297,8 @@ export default function OperatorWorkspace({ propertyId, initialCameraId, refresh
     {!loading && !error && data && <><p>{data.total} matching incidents</p>{!data.items.length && <p>No incidents match these filters.</p>}
       <ul className="incident-list">{data.items.map(item => <li key={item.key}><button aria-pressed={selected?.source === item.source && selected?.source_id === item.source_id} onClick={() => setSelected(item)}>
         <strong>#{item.source_id} · {item.incident_type.replaceAll('_', ' ')}</strong>
-        <span className="incident-status">{item.source === 'camera' ? 'Camera detection' : 'Manual report'} · {item.status} · {item.severity || 'Severity unassigned'}</span>
+        <span className="incident-status">{item.source === 'camera' ? 'Camera detection' : 'Manual report'} · {item.status} · {item.priority}</span>
+        <small>{item.recommended_action}</small>
         <small>{date(item.occurred_at)}</small></button></li>)}</ul>
       <Pagination data={data} label="Incidents" onPage={value => { setPage(value); setLoading(true); }} /></>}
   </section>{selected ? <OperatorDetail key={`${propertyId}:${selected.source}:${selected.source_id}`} propertyId={propertyId} selected={selected} refreshVersion={refreshVersion + revision} onChanged={changed} />
