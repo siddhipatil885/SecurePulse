@@ -27,6 +27,7 @@ from app.realtime.publisher import EventPublisher
 from app.services.closure_report import CLOSURE_STATUSES, save_closure_report
 from app.services.person_tracker import PersonTracker, TrackedPerson
 from app.services.metadata_budget import compact_metadata, metadata_digest
+from app.services.snapshot_selection import FRIGATE_IDENTIFIER, recording_snapshot_reference, refresh_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,9 @@ class EventProcessor:
                     receipt.security_event = incident
                     await self.event_repository.create_receipt(receipt)
                     await self._persist_available_evidence(incident, detection, track)
+                    if escalated or (was_created and self._needs_entry_snapshot(decision)):
+                        await self._persist_incident_frame(incident, detection, camera,
+                            reason="severity_increase" if escalated else "perimeter_incident_opened")
                     await self.session.commit()
                     if escalated and self.publisher is not None:
                         try:
@@ -283,6 +287,8 @@ class EventProcessor:
             await self.event_repository.create_receipt(receipt)
             await self._add_initial_incident_records(event, detection, lifecycle, revision)
             await self._persist_available_evidence(event, detection, track)
+            if decision is not None and self._needs_entry_snapshot(decision):
+                await self._persist_incident_frame(event, detection, camera, reason="perimeter_incident_opened")
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._add(
                     Alert(
@@ -324,12 +330,52 @@ class EventProcessor:
         existing_types = await self.event_repository.evidence_types(event.id)
         for kind in available:
             if kind not in existing_types:
-                await self._add(Evidence(event_id=event.id, type=kind,
+                evidence = Evidence(event_id=event.id, type=kind,
                     file_path=f"frigate://events/{detection.source_event_id}/{kind.lower()}",
                     timestamp=detection.timestamp, evidence_metadata={
                         "bounding_box": track.bbox if track else None,
                         "face_visible": track.face_visible if track else None,
-                    }))
+                    })
+                if kind == "SNAPSHOT":
+                    refresh_snapshot(evidence, detection, event)
+                await self._add(evidence)
+            elif kind == "SNAPSHOT":
+                # The incident row is already locked by ingestion. Updating a
+                # persistent slot also deduplicates across process restarts.
+                evidence = await self.session.scalar(select(Evidence).where(
+                    Evidence.event_id == event.id, Evidence.type == "SNAPSHOT",
+                    (Evidence.file_path == f"frigate://events/{detection.source_event_id}/snapshot")
+                    | Evidence.file_path.startswith("/api/v1/frigate/cameras/"),
+                ).order_by(Evidence.id).limit(1))
+                if isinstance(evidence, Evidence):
+                    refresh_snapshot(evidence, detection, event)
+
+    @staticmethod
+    def _needs_entry_snapshot(decision: SecurityDecision) -> bool:
+        return decision.event_type in {"ZONE_ENTRY", "LINE_CROSSING", "INTRUSION", "LOITERING"}
+
+    async def _persist_incident_frame(self, event, detection, camera, *, reason: str) -> None:
+        if (detection.source != "frigate" or detection.object_type != "person"
+                or not FRIGATE_IDENTIFIER.fullmatch(camera.frigate_camera_name or "")):
+            return
+        frame_time = detection.metadata.get("frame_time")
+        reference = recording_snapshot_reference(detection.source_event_id, frame_time)
+        if reference is None:
+            return
+        # Do not use start_time as a substitute for the current frame. Frigate
+        # keeps reporting the same start_time throughout a tracked visit.
+        if frame_time < detection.timestamp.timestamp():
+            return
+        if await self.session.scalar(select(Evidence.id).where(
+            Evidence.event_id == event.id, Evidence.file_path == reference
+        ).limit(1)) is None:
+            await self._add(Evidence(event_id=event.id, type="SNAPSHOT", file_path=reference,
+                timestamp=datetime.fromtimestamp(frame_time, tz=timezone.utc), evidence_metadata={
+                    "selection_policy": "frigate_recorded_incident_frame",
+                    "reason": reason,
+                    "frigate_camera_name": camera.frigate_camera_name,
+                    "severity": event.severity,
+                }))
 
     async def _persist_track(self, track: TrackedPerson, camera_id: int) -> None:
         """Upsert the anonymous live projection without storing biometric data."""
