@@ -15,6 +15,7 @@ from paho.mqtt.client import MQTTMessage
 
 from app.core.config import Settings, get_settings
 from app.domain.events import DetectionEvent
+from app.services.snapshot_selection import snapshot_selection
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,9 @@ class FrigateEventParser:
             "has_clip": event.get("has_clip") is True,
             "observed_at": ingested_at.isoformat(),
         }
+        selected_snapshot = snapshot_selection(event.get("snapshot"))
+        if selected_snapshot:
+            metadata["snapshot"] = selected_snapshot
         if isinstance(event.get("face_visible"), bool):
             metadata["face_visible"] = event["face_visible"]
         

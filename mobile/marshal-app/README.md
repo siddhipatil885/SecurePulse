@@ -25,6 +25,9 @@ useful for UI work, but it cannot receive remote push or run the native
 background location service. Use a development build on a physical phone to
 validate those features.
 
+For "Failed to download remote update", follow the
+[two-app QR startup checks](../../docs/runbooks/mobile-qr-startup.md).
+
 ## Urgent assignment alerts
 
 On sign-in the app asks for notification permission, registers an Expo push

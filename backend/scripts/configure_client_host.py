@@ -55,9 +55,9 @@ def main():
     args = parser.parse_args()
     deployment = ROOT / "backend/deployment/.env"
     backend = ROOT / "backend/.env"
-    mobile = ROOT / "mobile/reporter-app/.env"
+    mobiles = [ROOT / f"mobile/{app}/.env" for app in ("reporter-app", "marshal-app")]
     dashboard = ROOT / "backend/dashboard/.env.local"
-    for path in (deployment, backend, mobile, dashboard):
+    for path in (deployment, backend, *mobiles, dashboard):
         if not path.is_file():
             parser.error(f"Missing configuration: {path.relative_to(ROOT)}")
     try:
@@ -81,7 +81,8 @@ def main():
             update(deployment, {"BACKEND_BIND_ADDRESS": str(address)})
             update(backend, {"HOST": str(address), "PORT": str(port)})
             update(dashboard, {"VITE_BACKEND_URL": url})
-        update(mobile, {"EXPO_PUBLIC_SERVER_URL": url})
+        for mobile in mobiles:
+            update(mobile, {"EXPO_PUBLIC_SERVER_URL": url})
     except (OSError, ValueError) as error:
         parser.error(str(error))
     print(f"Mobile API configured: {url}")

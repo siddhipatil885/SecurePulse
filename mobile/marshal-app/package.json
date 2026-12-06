@@ -4,11 +4,12 @@
   "private": true,
   "main": "index.ts",
   "scripts": {
-    "start": "expo start --port 8082",
-    "android": "expo start --android --port 8082",
-    "ios": "expo start --ios --port 8082",
+    "start": "node ../start-expo.cjs",
+    "android": "node ../start-expo.cjs --android",
+    "ios": "node ../start-expo.cjs --ios",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.cjs"
+    "test": "node --test tests/*.test.cjs",
+    "test:startup": "node --test ../start-expo.test.cjs"
   },
   "dependencies": {
     "expo": "~58.1.1",

@@ -14,6 +14,9 @@ credentials and exact Android/iOS build commands, see the
 
 ## Mobile setup
 
+For the Expo Go "Failed to download remote update" error on the Frigate host,
+follow the [two-app QR startup checks](../../docs/runbooks/mobile-qr-startup.md).
+
 1. Use Node 24.3+ (24 LTS recommended) and run `npm ci`.
 2. Copy `.env.example` to `.env` and set `EXPO_PUBLIC_SERVER_URL` to the existing FastAPI server's LAN address or deployed HTTPS URL. Include any reverse-proxy prefix, but not `/api/v1`.
 3. Run `npm start -- --go`, then open an SDK 58-compatible Expo Go installation. Use `npm run android` / `npm run ios` for an available emulator/simulator. Remote push requires a configured development or release build; notification modules are loaded only in supported builds so Expo Go can still open the app.

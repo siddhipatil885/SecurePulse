@@ -55,6 +55,7 @@ jobs:
       - run: python -m pip install -r ../../backend/requirements-test.txt
         if: matrix.app == 'reporter-app'
       - run: npm run typecheck
+      - run: npm run test:startup
       - run: npm test
         env:
           DASHBOARD_TEST_PYTHON: python

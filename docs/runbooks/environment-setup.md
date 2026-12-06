@@ -11,6 +11,7 @@ shared signing secret. Real notification delivery remains disabled.
 | `backend/.env` | Python backend run directly from `backend/` |
 | `backend/dashboard/.env.local` | Vite proxy to the backend |
 | `mobile/reporter-app/.env` | Expo's public API origin and optional project ID |
+| `mobile/marshal-app/.env` | Marshal app's public API origin and optional project ID |
 
 Updated after Neon setup: both runtime files now point to Neon Postgres and Auth.
 The original local PostgreSQL settings are preserved in private recovery files;
@@ -30,7 +31,7 @@ python backend/scripts/configure_client_host.py
 ```
 
 This detects the PC's LAN IPv4 address, sets the authenticated backend's LAN bind,
-and updates the dashboard proxy and mobile URL together. It preserves credentials.
+and updates the dashboard proxy and both mobile URLs together. It preserves credentials.
 It does not start services or modify firewall rules. Use `--host 192.168.x.x` to
 override detection if a VPN selects the wrong interface. The phone must reach
 this PC on the same network. For an existing HTTPS gateway, use

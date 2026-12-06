@@ -27,6 +27,7 @@ from app.realtime.publisher import EventPublisher
 from app.services.closure_report import CLOSURE_STATUSES, save_closure_report
 from app.services.person_tracker import PersonTracker, TrackedPerson
 from app.services.metadata_budget import compact_metadata, metadata_digest
+from app.services.snapshot_selection import refresh_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -324,12 +325,23 @@ class EventProcessor:
         existing_types = await self.event_repository.evidence_types(event.id)
         for kind in available:
             if kind not in existing_types:
-                await self._add(Evidence(event_id=event.id, type=kind,
+                evidence = Evidence(event_id=event.id, type=kind,
                     file_path=f"frigate://events/{detection.source_event_id}/{kind.lower()}",
                     timestamp=detection.timestamp, evidence_metadata={
                         "bounding_box": track.bbox if track else None,
                         "face_visible": track.face_visible if track else None,
-                    }))
+                    })
+                if kind == "SNAPSHOT":
+                    refresh_snapshot(evidence, detection, event)
+                await self._add(evidence)
+            elif kind == "SNAPSHOT":
+                # The incident row is already locked by ingestion. Updating a
+                # persistent slot also deduplicates across process restarts.
+                evidence = await self.session.scalar(select(Evidence).where(
+                    Evidence.event_id == event.id, Evidence.type == "SNAPSHOT"
+                ).order_by(Evidence.id).limit(1))
+                if isinstance(evidence, Evidence):
+                    refresh_snapshot(evidence, detection, event)
 
     async def _persist_track(self, track: TrackedPerson, camera_id: int) -> None:
         """Upsert the anonymous live projection without storing biometric data."""

@@ -4,14 +4,15 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
-    "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "start": "node ../start-expo.cjs",
+    "android": "node ../start-expo.cjs --android",
+    "ios": "node ../start-expo.cjs --ios",
     "typecheck": "tsc --noEmit",
     "test": "vitest run && jest --runInBand",
     "test:unit": "vitest run --exclude tests/backend.integration.test.ts",
     "test:integration": "vitest run tests/backend.integration.test.ts",
-    "test:navigation": "jest --runInBand"
+    "test:navigation": "jest --runInBand",
+    "test:startup": "node --test ../start-expo.test.cjs"
   },
   "dependencies": {
     "@react-native-community/netinfo": "12.0.1",
