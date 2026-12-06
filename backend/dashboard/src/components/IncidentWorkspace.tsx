@@ -96,13 +96,12 @@ function IncidentDetail({ id, property, onChanged, refreshVersion }: { id: strin
   </section>;
 }
 
-export default function IncidentWorkspace({ property, initialId, onChanged, refreshVersion }: {
-  property: PropertyAccess; initialId: string | null; onChanged: () => void; refreshVersion: number;
+export default function IncidentWorkspace({ property, selected, onSelect, onChanged, refreshVersion }: {
+  property: PropertyAccess; selected: string | null; onSelect: (id: string | null) => void; onChanged: () => void; refreshVersion: number;
 }) {
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('');
   const [severity, setSeverity] = useState('');
-  const [selected, setSelected] = useState(initialId);
   const [data, setData] = useState<Page | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -116,6 +115,7 @@ export default function IncidentWorkspace({ property, initialId, onChanged, refr
       .then(result => {
         if (controller.signal.aborted) return;
         setData(result);
+        setError('');
         const lastPage = Math.max(1, Math.ceil(result.total / result.page_size));
         if (page > lastPage) setPage(lastPage);
       })
@@ -131,13 +131,13 @@ export default function IncidentWorkspace({ property, initialId, onChanged, refr
     </select></label><button onClick={() => { setLoading(true); setError(''); setRevision(value => value + 1); }}>Refresh incidents</button></div>
     {loading && <p role="status">Loading incidents…</p>}{error && <p role="alert">{error}</p>}
     {!loading && !error && data && <><p>{data.total} matching incidents</p>{data.items.length === 0 ? <p>No incidents match these filters.</p> : <ul className="incident-list">
-      {data.items.map(item => <li key={item.id}><button aria-pressed={selected === String(item.id)} onClick={() => setSelected(String(item.id))}>
+      {data.items.map(item => <li key={item.id}><button aria-pressed={selected === String(item.id)} onClick={() => onSelect(String(item.id))}>
         <strong>#{item.id} · {item.event_type.replaceAll('_', ' ')}</strong><span className="incident-status">{item.status} · {item.severity} · Camera #{item.camera_id}</span>
         <small>{formatDate(item.timestamp)}</small></button></li>)}
     </ul>}<div className="pagination"><button disabled={page === 1} onClick={() => { setPage(value => value - 1); setLoading(true); setError(''); }}>Previous</button>
       <span>Page {page} of {Math.max(1, Math.ceil(data.total / data.page_size))}</span>
       <button disabled={page * data.page_size >= data.total} onClick={() => { setPage(value => value + 1); setLoading(true); setError(''); }}>Next</button></div></>}
-  </section>{selected ? <IncidentDetail key={`${property.id}:${selected}`} id={selected} property={property} refreshVersion={refreshVersion}
-    onChanged={() => { setLoading(true); setError(''); setRevision(value => value + 1); onChanged(); }} /> : <section className="incident-panel"><p>Select an incident to view its history, evidence, and available actions.</p></section>}
+  </section>{selected ? <div><button onClick={() => onSelect(null)}>Close incident details</button><IncidentDetail key={`${property.id}:${selected}`} id={selected} property={property} refreshVersion={refreshVersion}
+    onChanged={() => { setLoading(true); setError(''); setRevision(value => value + 1); onChanged(); }} /></div> : <section className="incident-panel"><p>Select an incident to view its history, evidence, and available actions.</p></section>}
   </div>;
 }

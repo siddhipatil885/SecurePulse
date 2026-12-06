@@ -15,7 +15,7 @@ from paho.mqtt.client import MQTTMessage
 
 from app.core.config import Settings, get_settings
 from app.domain.events import DetectionEvent
-from app.services.snapshot_selection import snapshot_selection, valid_frame_time
+from app.domain.snapshot_selection import snapshot_selection, valid_frame_time
 
 logger = logging.getLogger(__name__)
 

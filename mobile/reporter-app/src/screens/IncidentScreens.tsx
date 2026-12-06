@@ -20,7 +20,8 @@ function idFromRoute(value: string | string[] | undefined) {
 
 export function IncidentDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const query = useIncident(idFromRoute(id));
+  const incidentId = idFromRoute(id);
+  const query = useIncident(incidentId);
   const { state } = useAuth();
   const [mediaUrls, setMediaUrls] = useState<Record<number, string>>({});
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -55,7 +56,8 @@ export function IncidentDetailScreen() {
     finally { setCancelBusy(false); }
   }
   return <Screen refreshing={query.isRefetching} onRefresh={() => { void query.refetch(); }}><Text style={ui.title}>Incident report</Text>
-    {!Number.isSafeInteger(idFromRoute(id)) ? <Notice>Invalid incident link.</Notice> : <QueryState query={query} />}
+    {!Number.isSafeInteger(incidentId) ? <Notice>Invalid incident link.</Notice> : <QueryState query={query} />}
+    <PrimaryButton label="Back to my reports" variant="secondary" onPress={() => router.navigate('/incidents')} />
     {!query.isError && incident && <>
       <Text style={ui.heading}>Report #{incident.id} · {incident.status.replaceAll('_', ' ')}</Text>
       <Notice>{incident.incident_type.replaceAll('_', ' ')}</Notice>
@@ -103,6 +105,7 @@ export function IncidentDetailScreen() {
 }
 
 export function IncidentHistoryScreen() {
+  const { propertyId } = useAuth();
   const [status, setStatus] = useState<string | undefined>();
   const incidents = useIncidents(status === 'ASSIGNED' ? { has_active_assignment: 'true' } : { status });
   const items = incidents.data?.pages.flatMap(page => page.items) ?? [];
@@ -113,7 +116,12 @@ export function IncidentHistoryScreen() {
         <Text style={ui.text}>{value === 'ASSIGNED' ? 'With active assignment' : value ? value.replaceAll('_', ' ') : 'All'}</Text>
       </Pressable>)}
     </View>
-    <QueryState query={incidents} empty={!items.length} />
+    <QueryState query={incidents} empty={false} />
+    {incidents.isSuccess && !items.length && <>
+      <Notice>{status ? 'No reports match this filter.' : 'You have not submitted any reports yet.'}</Notice>
+      {status ? <PrimaryButton variant="secondary" label="Clear report filter" onPress={() => setStatus(undefined)} /> :
+        propertyId !== null && <PrimaryButton label="Report an incident" onPress={() => router.push('/report')} />}
+    </>}
     {items.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={`Open incident ${item.id}`} onPress={() => router.push({ pathname: '/incidents/[id]', params: { id: item.id } })} style={ui.card}>
       <Text style={ui.heading}>Report #{item.id}</Text><Text style={ui.text}>{item.incident_type.replaceAll('_', ' ')} · {item.status.replaceAll('_', ' ')}</Text>
     </Pressable>)}

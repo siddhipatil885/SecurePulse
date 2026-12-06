@@ -12,7 +12,7 @@ from app.models import Camera, Evidence, Property
 from app.repositories.cameras import CameraRepository
 from app.repositories.events import EventRepository
 from app.services.event_processor import EventProcessor
-from app.services.snapshot_selection import snapshot_selection
+from app.domain.snapshot_selection import snapshot_selection
 from tests.test_event_processor import make_detection
 from tests.test_dashboard import login, site
 

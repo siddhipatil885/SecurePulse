@@ -15,6 +15,26 @@ async function signIn(page, email = 'owner@example.test', expectConnected = true
   if (expectConnected) await expect(page.getByText('Live updates connected', { exact: true })).toBeVisible();
 }
 
+test('a linked case survives sign-in, reload and browser history', async ({ page }) => {
+  await page.goto('/?property=1&view=incidents&source=camera&incident=1');
+  await page.getByLabel('Email', { exact: true }).fill('owner@example.test');
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const caseHeading = page.getByRole('heading', { name: 'Camera incident #1', exact: true });
+  await expect(caseHeading).toBeVisible();
+  await page.getByRole('button', { name: 'Close incident details' }).click();
+  await expect(caseHeading).toHaveCount(0);
+  await page.goBack();
+  await expect(caseHeading).toBeVisible();
+  await page.getByLabel('Select property').selectOption('2');
+  await expect(page.getByRole('heading', { name: 'South office', exact: true })).toBeVisible();
+  await expect(caseHeading).toHaveCount(0);
+  await page.goBack();
+  await expect(caseHeading).toBeVisible();
+  await page.reload();
+  await expect(caseHeading).toBeVisible();
+});
+
 test('registration validates passwords, collects property details and persists a refresh-safe session', async ({ page, context }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Create an account', exact: true }).click();

@@ -27,7 +27,7 @@ from app.realtime.publisher import EventPublisher
 from app.services.closure_report import CLOSURE_STATUSES, save_closure_report
 from app.services.person_tracker import PersonTracker, TrackedPerson
 from app.services.metadata_budget import compact_metadata, metadata_digest
-from app.services.snapshot_selection import FRIGATE_IDENTIFIER, recording_snapshot_reference, refresh_snapshot
+from app.domain.snapshot_selection import FRIGATE_IDENTIFIER, recording_snapshot_reference, refresh_snapshot
 
 logger = logging.getLogger(__name__)
 

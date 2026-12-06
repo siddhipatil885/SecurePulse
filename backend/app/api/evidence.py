@@ -20,7 +20,7 @@ from app.core.exceptions import ApplicationError
 from app.models import Camera, Evidence, SecurityEvent
 from app.models.operations import AuditRecord
 from app.services.reporter_media import event_media
-from app.services.snapshot_selection import FRIGATE_IDENTIFIER, recording_snapshot_time
+from app.domain.snapshot_selection import FRIGATE_IDENTIFIER, recording_snapshot_time
 
 router = APIRouter(prefix="/evidence", tags=["evidence"])
 

@@ -5,8 +5,11 @@ import { ApiError, request, resetSessionRequests } from './api'
 import type { Profile } from './api'
 import './account.css'
 import { getLanguage, hasStoredLanguage, LanguagePicker, setLanguage, t, useLanguage } from './i18n'
+import { linkedProperty, writeWorkspace } from './workspaceLocation'
 
 function savedProperty(user: Profile): number | null {
+  const linked = linkedProperty();
+  if (linked !== null && user.properties.some(item => item.id === linked)) return linked;
   try { const id = Number(sessionStorage.getItem(`securepulse.property.${user.id}`)); return user.properties.some(item => item.id === id) ? id : null; }
   catch { return null; }
 }
@@ -61,6 +64,16 @@ function App() {
     return () => { active = false; window.removeEventListener('dashboard-session-expired', expire); window.removeEventListener('dashboard-access-changed', refreshAccess); };
   }, []);
   const property = profile?.properties.find(item => item.id === selected) ?? profile?.properties[0];
+  useEffect(() => {
+    if (!profile) return;
+    const followHistory = () => {
+      setSelected(savedProperty(profile));
+      setAdding(false);
+      setEditing(false);
+    };
+    window.addEventListener('popstate', followHistory);
+    return () => window.removeEventListener('popstate', followHistory);
+  }, [profile]);
   async function logout() {
     setLoggingOut(true); setError('');
     try { await request('/auth/logout', { method: 'POST' }); resetSessionRequests(); if (profile) saveProperty(profile, null); setProfile(null); setSelected(null); setAdding(false); setNotice('You have signed out.'); }
@@ -77,7 +90,7 @@ function App() {
   return <>
     <div className="account-toolbar"><div><strong>{profile.name}</strong><span className="account-email">{profile.email}</span></div>
       <LanguagePicker onChange={language => request('/auth/language', { method: 'PUT', body: JSON.stringify({ language }) }).then(() => undefined)} />
-      <label>{t('Property', language)}<select aria-label={t('Select property', language)} value={property?.id ?? ''} onChange={e => { const id = Number(e.target.value); setSelected(id); saveProperty(profile, id); setAdding(false); setEditing(false); setError(''); }}>
+      <label>{t('Property', language)}<select aria-label={t('Select property', language)} value={property?.id ?? ''} onChange={e => { const id = Number(e.target.value); writeWorkspace(id); setSelected(id); saveProperty(profile, id); setAdding(false); setEditing(false); setError(''); }}>
         {profile.properties.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       <button onClick={() => { setAdding(true); setEditing(false); }}>{t('Add property', language)}</button>
@@ -86,9 +99,9 @@ function App() {
     </div>
     {error && <p role="alert" className="global-error">{error}</p>}
     {notice && <p role="status" className="property-context">{notice}</p>}
-    {adding || editing || !property || (!property.address && property.role === 'owner')
+    {adding || editing || !property
       ? <main className="account-page"><PropertyForm key={adding ? 'new' : property?.id ?? 'first'} property={adding ? undefined : property} onCancel={(adding || editing) && property ? () => { setAdding(false); setEditing(false); } : undefined}
-        onSaved={user => { if (adding || !property) { const id = user.properties.at(-1)?.id ?? null; setSelected(id); saveProperty(user, id); } setProfile(user); setAdding(false); setEditing(false); }} /></main>
+        onSaved={user => { if (adding || !property) { const id = user.properties.at(-1)?.id ?? null; if (id !== null) writeWorkspace(id); setSelected(id); saveProperty(user, id); } setProfile(user); setAdding(false); setEditing(false); }} /></main>
       : <><div className="property-context"><h1>{property.name}</h1><p>{property.address || 'Address not provided'} · {property.role}</p></div>
         <Dashboard key={`${profile.id}:${property.id}`} property={property} /></>}
   </>;

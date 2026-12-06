@@ -264,6 +264,18 @@ it('filters incident history, loads the next page and opens the chosen report', 
   await waitFor(() => expect(api.incidents).toHaveBeenLastCalledWith(1, { status: 'RESOLVED' }, expect.any(AbortSignal)));
 });
 
+it('offers an exit from an empty report filter and a way to file a first report', async () => {
+  jest.mocked(api.incidents).mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 });
+  const view = await render(wrap(<IncidentHistoryScreen />));
+  await waitFor(() => expect(view.getByText('Report an incident')).toBeTruthy());
+  await fireEvent.press(view.getByText('RESOLVED', { exact: true }));
+  await waitFor(() => expect(view.getByText('Clear report filter')).toBeTruthy());
+  await fireEvent.press(view.getByText('Clear report filter'));
+  await waitFor(() => expect(view.getByText('Report an incident')).toBeTruthy());
+  await fireEvent.press(view.getByText('Report an incident'));
+  expect(router.push).toHaveBeenCalledWith('/report');
+});
+
 it('opens evidence, shows a failed preview and requests fresh access on retry', async () => {
   mockParams = { id: '9' }; mockAuth.state.token = { access_token: 'test-session-token' };
   jest.mocked(api.incident).mockResolvedValue({ id: 9, property_id: 1, status: 'RECEIVED', incident_type: 'THEFT', address: '11 North Street', created_at: new Date().toISOString(), timeline: [], dispatch: null,

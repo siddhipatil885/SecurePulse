@@ -9,13 +9,19 @@ const destinations = [
   { label: 'Cameras', path: '/cameras' }, { label: 'Account', path: '/profile' },
 ] as const;
 
+function activeDestination(pathname: string, path: string) {
+  if (path === '/') return pathname === '/' || pathname === '/report' || pathname === '/incidents' || pathname.startsWith('/incidents/');
+  if (path === '/profile') return pathname === '/profile' || pathname === '/settings';
+  return pathname === path || pathname.startsWith(`${path}/`);
+}
+
 export function BottomNavigation() {
   const pathname = usePathname();
   const [language] = useLanguage();
   const insets = useSafeAreaInsets();
   return <View style={[styles.bar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
     {destinations.map(item => {
-      const selected = item.path === '/' ? pathname === '/' : pathname.startsWith(item.path);
+      const selected = activeDestination(pathname, item.path);
       return <Pressable key={item.path} accessibilityRole="button" accessibilityState={{ selected }}
         accessibilityLabel={translate(item.label, language)} onPress={() => router.navigate(item.path)}
         style={({ pressed }) => [styles.item, selected && styles.active, pressed && { opacity: 0.65 }]}>

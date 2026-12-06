@@ -276,12 +276,13 @@ function OperatorDetail({ propertyId, selected, refreshVersion, onChanged }: {
   </section>;
 }
 
-export default function OperatorWorkspace({ propertyId, initialCameraId, refreshVersion, onChanged }: {
-  propertyId: number; initialCameraId: string | null; refreshVersion: number; onChanged: () => void;
+export default function OperatorWorkspace({ propertyId, selected, onSelect, refreshVersion, onChanged }: {
+  propertyId: number; selected: Pick<CaseSummary, 'source' | 'source_id'> | null;
+  onSelect: (incident: Pick<CaseSummary, 'source' | 'source_id'> | null) => void;
+  refreshVersion: number; onChanged: () => void;
 }) {
   const [language] = useLanguage();
   const [page, setPage] = useState(1); const [source, setSource] = useState(''); const [status, setStatus] = useState(''); const [severity, setSeverity] = useState('');
-  const [selected, setSelected] = useState<Pick<CaseSummary, 'source' | 'source_id'> | null>(initialCameraId ? { source: 'camera', source_id: Number(initialCameraId) } : null);
   const [data, setData] = useState<Page<CaseSummary> | null>(null); const [error, setError] = useState('');
   const [fleet, setFleet] = useState<MarshalFleet[] | null>(null); const [fleetError, setFleetError] = useState('');
   const [loading, setLoading] = useState(true); const [revision, setRevision] = useState(0);
@@ -325,11 +326,11 @@ export default function OperatorWorkspace({ propertyId, initialCameraId, refresh
       <button onClick={() => { setLoading(true); setRevision(value => value + 1); }}>Refresh incidents</button></div>
     {loading && <p role="status">Loading incidents…</p>}{error && <p role="alert">{error}</p>}
     {!loading && !error && data && <><p>{data.total} matching incidents</p>{!data.items.length && <p>No incidents match these filters.</p>}
-      <ul className="incident-list">{data.items.map(item => <li key={item.key}><button aria-pressed={selected?.source === item.source && selected?.source_id === item.source_id} onClick={() => setSelected(item)}>
+      <ul className="incident-list">{data.items.map(item => <li key={item.key}><button aria-pressed={selected?.source === item.source && selected?.source_id === item.source_id} onClick={() => onSelect(item)}>
         <strong>#{item.source_id} · {item.incident_type.replaceAll('_', ' ')}</strong>
         <span className="incident-status">{item.source === 'camera' ? 'Camera detection' : 'Manual report'} · {item.status} · {item.severity || 'Severity unassigned'}</span>
         <small>{date(item.occurred_at)}</small></button></li>)}</ul>
       <Pagination data={data} label="Incidents" onPage={value => { setPage(value); setLoading(true); }} /></>}
-  </section>{selected ? <OperatorDetail key={`${propertyId}:${selected.source}:${selected.source_id}`} propertyId={propertyId} selected={selected} refreshVersion={refreshVersion + revision} onChanged={changed} />
+  </section>{selected ? <div><button onClick={() => onSelect(null)}>Close incident details</button><OperatorDetail key={`${propertyId}:${selected.source}:${selected.source_id}`} propertyId={propertyId} selected={selected} refreshVersion={refreshVersion + revision} onChanged={changed} /></div>
     : <section className="incident-panel"><p>{t('Select an incident to review its details, evidence, and response.', language)}</p></section>}</div></>;
 }

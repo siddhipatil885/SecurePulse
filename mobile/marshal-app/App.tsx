@@ -1,6 +1,6 @@
 import { theme } from './theme';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, AppState, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, BackHandler, Linking, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { LocalizedText as Text, LocalizedTextInput as TextInput } from './localization';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -72,14 +72,24 @@ function Marshal() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [note, setNote] = useState('');
-  const [reviewSummary, setReviewSummary] = useState('');
+  const [drafts, setDrafts] = useState<Record<number, Partial<Record<'note' | 'reviewSummary' | 'teamRole' | 'chatDraft', string>>>>({});
+  const draft = selected ? drafts[selected.id] : undefined;
+  const { note = '', reviewSummary = '', teamRole = '', chatDraft = '' } = draft ?? {};
+  function updateDraft(field: 'note' | 'reviewSummary' | 'teamRole' | 'chatDraft', value: string | ((previous: string) => string)) {
+    if (!selected || tokenRef.current !== session?.access_token) return;
+    const id = selected.id;
+    setDrafts(current => ({ ...current, [id]: { ...current[id],
+      [field]: typeof value === 'function' ? value(current[id]?.[field] ?? '') : value } }));
+  }
+  const setNote = (value: string) => updateDraft('note', value);
+  const setReviewSummary = (value: string) => updateDraft('reviewSummary', value);
+  const setTeamRole = (value: string) => updateDraft('teamRole', value);
+  const setChatDraft = (value: string | ((previous: string) => string)) => updateDraft('chatDraft', value);
   const [nearby, setNearby] = useState<NearbyMarshal[]>([]);
   const [selectedBackups, setSelectedBackups] = useState<number[]>([]);
-  const [teamRole, setTeamRole] = useState('');
   const [chat, setChat] = useState<ChatMessage[]>([]);
-  const [chatDraft, setChatDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [synced, setSynced] = useState<string | null>(null);
@@ -93,6 +103,8 @@ function Marshal() {
   const dutyRef = useRef(false);
   const generation = useRef(0);
   const selectedRef = useRef<number | null>(null);
+  const selectionRevision = useRef(0);
+  const actionInProgress = useRef(false);
   const historyPageRef = useRef(1);
   const refreshRevision = useRef(0);
   const spokenNotificationIds = useRef(new Set<string>());
@@ -107,10 +119,10 @@ function Marshal() {
     accountIdRef.current = null;
     selectedRef.current = null;
     setHistoryPage(1); setMoreHistory(false); setTab('jobs'); setShowOnboarding(false);
-    setNearby([]); setSelectedBackups([]); setTeamRole(''); setPushMessage(null);
+    setNearby([]); setSelectedBackups([]); setDrafts({}); setChat([]); setPushMessage(null); setSyncError(null);
     setQueuedCount(0); setQueueNotice(null);
     await stopActiveLocationTracking().catch(() => undefined);
-    setSession(null); setWorkspace(null); setJobs([]); setJobsLoaded(false); setHistory([]); setSelected(null); setNote(''); setSynced(null);
+    setSession(null); setWorkspace(null); setJobs([]); setJobsLoaded(false); setHistory([]); setSelected(null); setSynced(null);
     await SecureStore.deleteItemAsync(storageKey);
   }
 
@@ -141,7 +153,6 @@ function Marshal() {
     const current = generation.current;
     const revision = ++refreshRevision.current;
     const [nextWorkspace, active, past] = await Promise.all([request('marshal/workspace'), request('marshal/assignments'), request('marshal/assignments?history=true')]);
-    const detail = selectedRef.current ? await request(`marshal/assignments/${selectedRef.current}`) : null;
     if (current !== generation.current || revision !== refreshRevision.current) return;
     dutyRef.current = nextWorkspace.on_duty && nextWorkspace.available;
     setWorkspace(nextWorkspace); setJobs(active.items); setJobsLoaded(true);
@@ -149,16 +160,50 @@ function Marshal() {
       ? [...past.items, ...previous.filter(job => !past.items.some((latest: Job) => latest.id === job.id))]
       : past.items);
     if (historyPageRef.current === 1) setMoreHistory(past.items.length === 20);
-    if (detail && selectedRef.current === detail.id) setSelected(detail);
     setSynced(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    const id = selectedRef.current;
+    if (id !== null) {
+      try {
+        const detail = await request(`marshal/assignments/${id}`);
+        if (current === generation.current && revision === refreshRevision.current && selectedRef.current === id) setSelected(detail);
+      } catch (error) {
+        if (current !== generation.current || revision !== refreshRevision.current || selectedRef.current !== id) return;
+        if (!(error instanceof ApiResponseError) || ![403, 404].includes(error.status)) throw error;
+        selectAssignment(null);
+        setError('This assignment is no longer available. Choose another response from the list.');
+      }
+    }
+    if (current === generation.current && revision === refreshRevision.current) setSyncError(null);
     return nextWorkspace as Workspace;
   }
 
   async function run(action: () => Promise<unknown>) {
+    if (actionInProgress.current) return;
+    actionInProgress.current = true;
     setBusy(true); setError(null);
     try { await action(); } catch (e) { setError(e instanceof Error ? e.message : 'Please try again.'); }
-    finally { setBusy(false); }
+    finally { actionInProgress.current = false; setBusy(false); }
   }
+
+  function selectAssignment(job: Job | null) {
+    selectionRevision.current++;
+    if (selectedRef.current !== job?.id) {
+      setNearby([]); setSelectedBackups([]); setChat([]);
+    }
+    selectedRef.current = job?.id ?? null;
+    setSelected(job);
+  }
+
+  useEffect(() => {
+    if (!session || showOnboarding) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (busy) return true;
+      if (selectedRef.current !== null) { selectAssignment(null); return true; }
+      if (tab !== 'jobs') { setTab('jobs'); return true; }
+      return false;
+    });
+    return () => subscription.remove();
+  }, [session, showOnboarding, busy, tab]);
 
   async function retryQueued(force = false) {
     const accountId = accountIdRef.current;
@@ -266,8 +311,7 @@ function Marshal() {
           } catch { /* Keep duty alive; fresh location is optional when the phone cannot get a fix. */ }
           await request('dispatch/marshal/availability', payload, undefined, 'PUT');
         }
-        if (active) setError(null);
-      } catch (e) { if (active) setError(e instanceof Error ? e.message : 'Unable to refresh.'); }
+      } catch (e) { if (active) setSyncError(e instanceof Error ? e.message : 'Unable to refresh assignments.'); }
     };
     void poll();
     const timer = setInterval(() => { void poll(); }, 10000);
@@ -297,10 +341,11 @@ function Marshal() {
       const assignmentId = Number(response.notification.request.content.data?.assignment_id);
       if (!Number.isSafeInteger(assignmentId) || assignmentId <= 0) { refreshFromNotification(); return; }
       void (async () => {
+        const navigation = ++selectionRevision.current;
         try {
           const detail = await request(`marshal/assignments/${assignmentId}`);
-          if (!active || tokenRef.current !== session.access_token) return;
-          setSelected(detail); selectedRef.current = detail.id; setTab('jobs');
+          if (!active || tokenRef.current !== session.access_token || navigation !== selectionRevision.current) return;
+          selectAssignment(detail); setTab('jobs'); setShowOnboarding(false);
           await refresh();
         } catch { refreshFromNotification(); }
       })();
@@ -379,7 +424,6 @@ function Marshal() {
 
   useEffect(() => {
     setChat([]);
-    setChatDraft('');
   }, [session, selected?.id]);
 
   useEffect(() => {
@@ -419,17 +463,15 @@ function Marshal() {
 
   async function duty(enabled: boolean) {
     if (!workspace) return;
-    if (!enabled) await stopDutyLocationTracking();
     if (enabled) {
       const permission = await Location.requestForegroundPermissionsAsync();
       if (!permission.granted) setTrackingMessage('Location is off. You can go on duty, but dispatch distance ranking needs location access.');
       else setTrackingMessage('Location updates support distance and ETA while you are on duty.');
     }
     await request('dispatch/marshal/availability', { property_id: workspace.property_id, on_duty: enabled, available: enabled }, undefined, 'PUT');
+    if (!enabled) await stopDutyLocationTracking().catch(() => undefined);
     dutyRef.current = enabled; await refresh();
   }
-
-  useEffect(() => { setReviewSummary(''); }, [selected?.id]);
 
   async function submitInvestigation() {
     if (!selected || reviewSummary.trim().length < 10) return;
@@ -442,7 +484,12 @@ function Marshal() {
     await refresh();
   }
 
-  async function open(job: Job) { setNote(''); setNearby([]); setSelectedBackups([]); setSelected(await request(`marshal/assignments/${job.id}`)); }
+  async function open(job: Job) {
+    const navigation = ++selectionRevision.current;
+    const current = generation.current;
+    const detail = await request(`marshal/assignments/${job.id}`);
+    if (current === generation.current && navigation === selectionRevision.current) selectAssignment(detail);
+  }
 
   async function update(action: string) {
     if (!selected) return;
@@ -498,9 +545,8 @@ function Marshal() {
       { body, client_message_id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 12)}` },
       'Incident message',
     );
-    if (selectedRef.current !== selected.id) return;
     setChatDraft(current => current.trim() === body ? '' : current);
-    if (queued) return;
+    if (queued || selectedRef.current !== selected.id) return;
     const result = await request(`marshal/assignments/${selected.id}/messages`);
     if (selectedRef.current === selected.id) setChat(result.items);
   }
@@ -509,7 +555,7 @@ function Marshal() {
     if (!selected) return;
     const result = await request(`marshal/assignments/${selected.id}/nearby`);
     if (result.location_required) throw new Error('Wait for your active-job location to refresh, then search again.');
-    setNearby(result.items);
+    if (selectedRef.current === selected.id) setNearby(result.items);
   }
 
   async function requestBackup() {
@@ -577,8 +623,10 @@ function Marshal() {
       </View>
     )}
     {errorNotice}
+    {syncError && <View style={s.card}><Text accessibilityRole="alert" style={s.errorText}>{syncError}</Text>
+      <Button secondary label="Retry connection" disabled={busy} onPress={() => void run(refresh)} /></View>}
     {selected ? <>
-      <Button secondary label={tab === 'history' ? 'Back to history' : 'Back to jobs'} onPress={() => { selectedRef.current = null; setSelected(null); setNote(''); }} />
+      <Button secondary label={tab === 'history' ? 'Back to history' : 'Back to jobs'} disabled={busy} onPress={() => selectAssignment(null)} />
       <View style={s.darkCard}><Text style={s.darkEyebrow}>RESPONSE #{selected.id}</Text><Text style={s.whiteTitle}>{readable(selected.incident_type)}</Text><Text style={s.white}>{selected.property_name}{selected.cross_property ? ' · Cross-property emergency' : ''}</Text><Text style={s.pill}>{names[selected.status] ?? selected.status}</Text></View>
       {selected.status === 'OFFERED' && <View style={s.card}><Text style={s.title}>{readable(selected.incident_type)} emergency offer</Text>{selected.cross_property && <Text style={s.tag}>CROSS-PROPERTY ASSIGNMENT</Text>}<Text style={s.body}>From {selected.property_name}</Text><Text style={s.muted}>{selected.address || 'Incident address not supplied'}</Text><Text style={s.muted}>{selected.distance_m == null ? 'Distance unavailable' : `${(selected.distance_m / 1000).toFixed(1)} km away`}{selected.eta_seconds == null ? '' : ` · ETA ${Math.max(1, Math.round(selected.eta_seconds / 60))} min`}</Text><Text style={s.body}>{selected.description || 'No additional incident details supplied.'}</Text><Text style={s.muted}>{Math.max(0, Math.ceil((Date.parse(selected.expires_at) - now) / 1000))} seconds left to accept</Text>
         <Button label="Accept response" disabled={busy || Date.parse(selected.expires_at) <= now} onPress={() => void run(() => update('accept'))} />
@@ -618,7 +666,7 @@ function Marshal() {
       </View>
       <View style={s.stats}><View style={s.stat}><Text style={s.number}>{pending.length}</Text><Text style={s.muted}>Incoming</Text></View><View style={s.stat}><Text style={s.number}>{active.length}</Text><Text style={s.muted}>In progress</Text></View></View>
       <Text accessibilityRole="header" style={s.title}>Your assignments</Text>
-      {!jobsLoaded ? <ActivityIndicator accessibilityLabel="Loading assignments" color={theme.primary} />
+      {!jobsLoaded ? !syncError && <ActivityIndicator accessibilityLabel="Loading assignments" color={theme.primary} />
         : jobs.length === 0 ? <View style={s.card}><Text style={s.title}>No active assignments</Text>
           <Text style={s.muted}>{workspace?.on_duty ? 'New offers appear here automatically.' : needsApproval ? 'Complete verification to receive offers.' : 'Go on duty to receive offers.'}</Text>
         </View> : [...pending, ...active].map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />)}
@@ -633,7 +681,7 @@ function Marshal() {
       <Text style={s.subtitle}>A record of your assigned responses.</Text>{history.length ? history.map(job => <JobCard key={job.id} job={job} disabled={busy} open={() => void run(() => open(job))} />) : <View style={s.card}><Text style={s.title}>No past responses yet</Text><Text style={s.muted}>Completed, declined, expired, and cancelled assignments appear here.</Text></View>}
       {moreHistory && <Button secondary label="Load older responses" disabled={busy} onPress={() => void run(async () => { const page = historyPage + 1; const result = await request(`marshal/assignments?history=true&page=${page}`); setHistory(current => [...current, ...result.items]); setHistoryPage(page); setMoreHistory(result.items.length === 20); })} />}
     </> : <View style={s.card}><Text style={s.title}>My territory</Text><Text style={s.body}>Assigned coverage</Text>{workspace?.territory?.map(shop => <View key={shop.property_id} style={s.row}><Text style={s.body}>{shop.property_name}</Text><Text style={s.tag}>{shop.primary ? 'PRIMARY' : 'COVERAGE'}</Text></View>)}<Text style={s.muted}>Availability: {workspace?.on_duty && workspace.available ? 'On duty · available' : workspace?.on_duty ? 'On duty · unavailable' : 'Off duty'}</Text><Text style={s.muted}>Coverage and property authorization are managed by authorized administrators.</Text>{workspace && <Button secondary label="Personal details and verification" disabled={busy} onPress={() => setShowOnboarding(true)} />}<LanguagePicker onChange={value => request('reporter/language', { language: value }, session?.access_token, 'PUT').then(() => undefined)} /><Button secondary label="Sign out" disabled={busy} onPress={() => void run(signOut)} /></View>}
-  </ScrollView><View style={s.nav}>{([['jobs', 'Jobs'], ['history', 'History'], ['account', 'Coverage']] as const).map(([id, label]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === id && !selected }} key={id} style={({ pressed }) => [s.navItem, tab === id && !selected && { backgroundColor: theme.primarySoft }, pressed && { opacity: .65 }]} onPress={() => { selectedRef.current = null; setSelected(null); setTab(id); setNote(''); }}><View style={{ height: 3, width: 20, borderRadius: 2, backgroundColor: tab === id && !selected ? theme.primary : 'transparent' }} /><Text style={[s.navLabel, tab === id && !selected && { color: theme.primary }]}>{label}</Text></Pressable>)}</View></>}</View>;
+  </ScrollView><View style={s.nav}>{([['jobs', 'Jobs'], ['history', 'History'], ['account', 'Coverage']] as const).map(([id, label]) => <Pressable accessibilityRole="tab" accessibilityState={{ selected: tab === id && !selected }} key={id} style={({ pressed }) => [s.navItem, tab === id && !selected && { backgroundColor: theme.primarySoft }, pressed && { opacity: .65 }]} disabled={busy} onPress={() => { selectAssignment(null); setTab(id); }}><View style={{ height: 3, width: 20, borderRadius: 2, backgroundColor: tab === id && !selected ? theme.primary : 'transparent' }} /><Text style={[s.navLabel, tab === id && !selected && { color: theme.primary }]}>{label}</Text></Pressable>)}</View></>}</View>;
 }
 
 function JobCard({ job, disabled, open }: { job: Job; disabled: boolean; open: () => void }) {

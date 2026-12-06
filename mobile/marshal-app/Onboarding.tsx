@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { LocalizedText as Text, LocalizedTextInput as TextInput } from './localization';
 import * as ImagePicker from 'expo-image-picker';
 import { theme } from './theme';
@@ -59,6 +59,15 @@ export function Onboarding({ status, origin, token, request, refresh, signOut, c
   }
   const reviewing = (summary?.status ?? status) === 'PENDING';
   const approved = (summary?.status ?? status) === 'APPROVED';
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (busy) return true;
+      if (step > 0 && !reviewing && !approved) { setError(null); setStep(value => value - 1); }
+      else close();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [step, busy, reviewing, approved, close]);
   return <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.screen}>
     <Button label="Back to workspace" disabled={busy} onPress={close} />
     <Text style={s.eyebrow}>SECUREPULSE • RESPONSE PARTNER</Text><Text accessibilityRole="header" style={s.hero}>Personal details and verification</Text>

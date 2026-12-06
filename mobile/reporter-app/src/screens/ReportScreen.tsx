@@ -91,7 +91,8 @@ export function ReportScreen() {
   }
   return <Screen><Text style={ui.title}>Report an incident</Text><PropertyBanner />
     {eventId && <Notice>Opened from alert #{eventId}. This report is separate and requires your confirmation.</Notice>}
-    {!propertyId && <Notice>Assign a property before submitting a report.</Notice>}
+    {!propertyId && <><Notice>Ask your administrator to assign you a property before sending a report.</Notice>
+      <PrimaryButton label="Open account" variant="secondary" onPress={() => router.navigate('/profile')} /></>}
     {submission.started && <Notice>This submission stays attached to property #{submission.propertyId}. Retrying will not create another report.</Notice>}
     {submission.incidentId && <Notice>Report #{submission.incidentId} is saved. You can retry or replace its attachment, or open the saved report.</Notice>}
     <Text style={ui.heading}>What happened?</Text>
@@ -104,6 +105,7 @@ export function ReportScreen() {
       value={address} onChangeText={setAddress} />
     <PrimaryButton disabled={busy || submission.started || locating} variant="secondary" label={locating ? 'Finding location…' : location ? `Location captured (${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)})` : 'Use current location'} onPress={() => void useCurrentLocation()} />
     {locating && <PrimaryButton variant="secondary" label="Cancel location request" onPress={() => { locationRequest.current++; setLocating(false); }} />}
+    {location && !locating && !submission.started && <PrimaryButton variant="secondary" label="Remove captured location" disabled={busy} onPress={() => setLocation(null)} />}
     <Text style={ui.heading}>Evidence (optional)</Text>
     <PrimaryButton disabled={busy} variant="secondary" label={attachment ? `Attached: ${attachment.name}` : 'Choose photo or video'} onPress={() => void chooseEvidence()} />
     {attachment && <PrimaryButton variant="secondary" label="Remove attachment" disabled={busy} onPress={() => { if (submission.started) submission.setAttachment(null); setAttachment(null); }} />}

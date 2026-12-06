@@ -18,6 +18,8 @@ import type { DashboardData, PropertyAccess } from '../api';
 import type { Camera, PersonTrack, SecurityAlert, SecurityEvent, SystemStatus } from '../types';
 import './Dashboard.css';
 import { t, useLanguage } from '../i18n';
+import { linkedProperty, readWorkspace, writeWorkspace } from '../workspaceLocation';
+import type { WorkspaceCase, WorkspaceView } from '../workspaceLocation';
 
 /** Keep the selected property's monitoring and incident views current via scoped updates. */
 const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
@@ -31,11 +33,34 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
   const [streamConnected, setStreamConnected] = useState(false);
   const [overview, setOverview] = useState<DashboardData['overview']>({ total_incidents: 0, active_incidents: 0, critical_incidents: 0 });
   const [revision, setRevision] = useState(0);
-  const [view, setView] = useState<'monitoring' | 'incidents' | 'mqtt' | 'replay' | 'perimeter'>('monitoring');
-  const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
+  const [{ view, selected }, setDestination] = useState(() => readWorkspace(property.id, property.role));
   const [showOnboarding, setShowOnboarding] = useState(false);
   
   const [primaryCameraId, setPrimaryCameraId] = useState<string | null>(null);
+
+  function setView(next: WorkspaceView, incident: WorkspaceCase | null = null) {
+    writeWorkspace(property.id, next, incident);
+    setDestination({ view: next, selected: incident });
+    if (next !== 'monitoring') setShowOnboarding(false);
+  }
+
+  function openCameraIncident(id: string) {
+    setView('incidents', { source: 'camera', source_id: Number(id) });
+  }
+
+  useEffect(() => {
+    const followHistory = () => {
+      setDestination(readWorkspace(property.id, property.role));
+      setShowOnboarding(false);
+    };
+    if (linkedProperty() === null) {
+      const current = readWorkspace(property.id, property.role);
+      writeWorkspace(property.id, current.view, current.selected, true);
+    }
+    followHistory();
+    window.addEventListener('popstate', followHistory);
+    return () => window.removeEventListener('popstate', followHistory);
+  }, [property.id, property.role]);
 
   useEffect(() => {
     let active = true;
@@ -180,8 +205,8 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
           />
         )}
         {view === 'incidents' && (property.role === 'reporter'
-          ? <IncidentWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} property={property} initialId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />
-          : <OperatorWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} propertyId={property.id} initialCameraId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />)}
+          ? <IncidentWorkspace property={property} selected={selected ? String(selected.source_id) : null} onSelect={id => id ? openCameraIncident(id) : setView('incidents')} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />
+          : <OperatorWorkspace propertyId={property.id} selected={selected} onSelect={incident => setView('incidents', incident)} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />)}
         {view === 'mqtt' && property.role === 'owner' && (
           <MqttInboxPanel key={`mqtt:${property.id}`} propertyId={property.id} />
         )}
@@ -195,6 +220,13 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
             </select></section>
             <PerimeterPolicyEditor key={`${property.id}:${primaryCamera.id}`} propertyId={property.id} camera={primaryCamera} /></>
         )}
+        {view === 'perimeter' && !primaryCamera && <section className="incident-panel">
+          {loading ? <p role="status">Loading cameras…</p> : error ? <>
+            <p role="alert">Unable to load cameras. {error}</p>
+            <button onClick={() => { setLoading(true); setRevision(value => value + 1); }}>Retry cameras</button>
+          </> : <><p>Add a camera before configuring its perimeter policy.</p>
+            <button onClick={() => { setView('monitoring'); setShowOnboarding(true); }}>Set up a camera</button></>}
+        </section>}
         {view === 'monitoring' && <>
         {loading && <div className="empty-state">{t('Loading dashboard data...', language)}</div>}
         {error && <div className="empty-state" role="alert">Unable to load dashboard data: {error}
@@ -220,8 +252,8 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         </div>
         
         <div className="dashboard-right-sidebar">
-          <ActiveAlerts alerts={alerts} onSelect={id => { setSelectedIncident(id); setView('incidents'); }} />
-          <RecentEvents events={events} onSelect={id => { setSelectedIncident(id); setView('incidents'); }} />
+          <ActiveAlerts alerts={alerts} onSelect={openCameraIncident} />
+          <RecentEvents events={events} onSelect={openCameraIncident} />
           <CameraStatus cameras={cameras} />
         </div>
           </div>

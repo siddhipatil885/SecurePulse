@@ -25,6 +25,8 @@ export function AlertDetailScreen() {
   }
   return <Screen><PropertyBanner />
     {!Number.isSafeInteger(id) ? <Notice>Invalid alert link.</Notice> : <QueryState query={query} />}
+    {(!Number.isSafeInteger(id) || query.isError || propertyId === null) &&
+      <PrimaryButton label="Back to alerts" variant="secondary" onPress={() => router.replace('/alerts')} />}
     {!query.isError && event && <>
       <Text style={ui.title}>{event.event_type.replaceAll('_', ' ')}</Text>
       <Notice>{cameras.data?.find(camera => camera.id === event.camera_id)?.name ?? 'Camera #' + event.camera_id}</Notice>
@@ -49,6 +51,8 @@ export function CameraDetailScreen() {
   const camera = query.data && 'enabled' in query.data ? query.data : null;
   return <Screen><PropertyBanner />
     {!Number.isSafeInteger(id) ? <Notice>Invalid camera link.</Notice> : <QueryState query={query} />}
+    {(!Number.isSafeInteger(id) || query.isError || propertyId === null) &&
+      <PrimaryButton label="Back to cameras" variant="secondary" onPress={() => router.replace('/cameras')} />}
     {!query.isError && camera && <>
       <Text style={ui.title}>{camera.name}</Text><Notice>{camera.location ?? 'No location provided'}</Notice>
       <Notice>Configuration: {camera.enabled ? 'enabled' : 'disabled'}</Notice>

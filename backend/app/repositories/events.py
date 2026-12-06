@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 from app.models.security_event import SecurityEvent
 from app.models.operations import SourceEventReceipt
 from app.models.evidence import Evidence
-from app.services.snapshot_selection import RECORDING_SNAPSHOT_SEGMENT
+from app.domain.snapshot_selection import RECORDING_SNAPSHOT_SEGMENT
 
 
 class EventRepository:
