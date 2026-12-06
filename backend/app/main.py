@@ -137,6 +137,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         ),
                         alert_routing_destinations=settings.parsed_alert_routing_destinations,
                         property_alert_destinations=settings.property_alert_destinations,
+                        weapon_detection_enabled=settings.weapon_detection_enabled,
+                        weapon_detection_labels=settings.parsed_weapon_detection_labels,
+                        weapon_detection_min_confidence=settings.weapon_detection_min_confidence,
                         auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
                     )
                     result = await processor.process(detection)
@@ -245,6 +248,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 ),
                 alert_routing_destinations=settings.parsed_alert_routing_destinations,
                 property_alert_destinations=settings.property_alert_destinations,
+                weapon_detection_enabled=settings.weapon_detection_enabled,
+                weapon_detection_labels=settings.parsed_weapon_detection_labels,
+                weapon_detection_min_confidence=settings.weapon_detection_min_confidence,
                 auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
             )
 

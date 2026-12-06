@@ -14,6 +14,7 @@ from sqlalchemy import select
 from app.domain.events import DetectionEvent
 from app.domain.operator_guidance import operator_guidance
 from app.domain.security import SecurityContext, SecurityDecision
+from app.domain.weapon_detection import classify_weapon_label
 from app.integrations.security_engine import SecurityEngine, SecurityEngineError
 from app.models.camera import Camera
 from app.models.security_event import SecurityEvent
@@ -79,6 +80,9 @@ class EventProcessor:
         security_engine_supports_tracking: bool = False,
         alert_routing_destinations: tuple[str, ...] = (),
         property_alert_destinations: dict[int, tuple[str, ...]] | None = None,
+        weapon_detection_enabled: bool = False,
+        weapon_detection_labels: tuple[str, ...] = (),
+        weapon_detection_min_confidence: float = 0.8,
         auto_dispatch_perimeter_incidents: bool = False,
     ) -> None:
         self.session = session
@@ -92,6 +96,9 @@ class EventProcessor:
         self.security_engine_supports_tracking = security_engine_supports_tracking
         self.alert_routing_destinations = alert_routing_destinations
         self.property_alert_destinations = property_alert_destinations
+        self.weapon_detection_enabled = weapon_detection_enabled
+        self.weapon_detection_labels = weapon_detection_labels
+        self.weapon_detection_min_confidence = weapon_detection_min_confidence
         self.auto_dispatch_perimeter_incidents = auto_dispatch_perimeter_incidents
 
     async def process(self, detection: DetectionEvent) -> EventProcessResult:
@@ -168,7 +175,9 @@ class EventProcessor:
         
         # If event already exists, it's an update or end
         if existing is not None:
-            if lifecycle == "update" and self.security_engine is not None:
+            if (lifecycle == "update" and (
+                self.security_engine is not None or self.weapon_detection_enabled
+            )) or (lifecycle == "end" and self._get_weapon_decision(detection) is not None):
                 decision = await self._get_security_decision(detection, camera, track)
                 if decision is not None and decision.event_type != "DETECTION":
                     incident_key = self._incident_key(detection, decision, track)
@@ -198,7 +207,7 @@ class EventProcessor:
                         await self._persist_incident_frame(incident, detection, camera,
                             reason="severity_increase" if escalated else "perimeter_incident_opened")
                     await self.session.commit()
-                    if escalated and self.publisher is not None:
+                    if (was_created or escalated) and self.publisher is not None:
                         try:
                             await self.publisher.publish(incident)
                         except Exception:
@@ -207,16 +216,19 @@ class EventProcessor:
             if lifecycle in {"update", "end"}:
                 previous_status = existing.status
                 existing.object_type = detection.object_type
-                existing.confidence = detection.confidence
+                existing.confidence = (max(existing.confidence, detection.confidence)
+                                       if existing.event_type == "WEAPON_DETECTED"
+                                       else detection.confidence)
                 existing.event_metadata = compact_metadata({
                     **(existing.event_metadata or {}),
                     **detection.metadata,
                     **self._track_metadata(track),
                 })
 
-                # End events carry the final timestamp and close the record.
+                # A source track ending is not an operator resolution of a firearm alert.
                 if lifecycle == "end":
-                    if existing.status in {"OPEN", "UNCLASSIFIED"}:
+                    if (existing.status in {"OPEN", "UNCLASSIFIED"}
+                            and existing.event_type != "WEAPON_DETECTED"):
                         existing.status = "CLOSED"
                     end_time = self._parse_event_timestamp(
                         detection.metadata.get("end_time")
@@ -626,9 +638,20 @@ class EventProcessor:
         if not detection.camera.strip() or not detection.object_type.strip():
             raise EventProcessingError("Detection camera and object type are required")
 
+    def _get_weapon_decision(self, detection: DetectionEvent) -> SecurityDecision | None:
+        return classify_weapon_label(
+            detection.object_type, detection.confidence,
+            enabled=self.weapon_detection_enabled,
+            labels=self.weapon_detection_labels,
+            minimum_confidence=self.weapon_detection_min_confidence,
+        )
+
     async def _get_security_decision(
         self, detection: DetectionEvent, camera: Camera, track: TrackedPerson | None
     ) -> SecurityDecision | None:
+        weapon_decision = self._get_weapon_decision(detection)
+        if weapon_decision is not None:
+            return weapon_decision
         if self.security_engine is None:
             return None
         try:

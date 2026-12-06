@@ -1,0 +1,21 @@
+{
+  "purpose": "architecture/export smoke check only; random weights, no accuracy claim",
+  "yolov7_commit": "a207844b1ce82d204ab36d87d496728d3d2348e7",
+  "torch": "2.0.1",
+  "onnx": "1.14.1",
+  "onnxruntime": "1.16.3",
+  "numpy": "1.26.4",
+  "input_size": 640,
+  "decoded_shape": [
+    1,
+    25200,
+    7
+  ],
+  "max_absolute_error": 9.1552734375e-05,
+  "adapted_shape": [
+    1,
+    20,
+    7
+  ],
+  "gpu_tested": false
+}

@@ -1,0 +1,3 @@
+# Graph adaptation and CPU reference tests; keep separate from YOLOv7 training.
+onnx>=1.14,<2
+numpy>=1.23,<3
