@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import jwt
 from fastapi import APIRouter, Depends, Header, Query, Response
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +16,7 @@ from app.core.auth import Principal
 from app.core.config import get_settings
 from app.core.dependencies import get_session, get_event_publisher, get_mutation_rate_limiter
 from app.core.exceptions import ApplicationError
-from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalAvailability, MarshalEvidence, MarshalLocationHistory, MarshalProfile, MarshalPropertyCapability, NotificationAttempt, NotificationOutbox, PropertyMembership, User
+from app.models import Assignment, AssignmentMessage, AuditRecord, MarshalAvailability, MarshalEvidence, MarshalLocationHistory, MarshalProfile, MarshalPropertyCapability, NotificationAttempt, NotificationOutbox, PropertyMembership, PropertyOperationsPolicy, User
 from app.repositories.dispatch import DispatchRepository
 from app.schemas.case import (AssignmentCancel, CaseAssignmentPage, CaseCommand, CaseDetail,
     CaseEvidencePage, CaseOffer, CasePage, CaseSeverity, CaseSource, CaseStatus, CaseTimelinePage,
@@ -29,6 +30,48 @@ from app.services.reporter_storage import HEADERS, ReporterStorage
 
 router = APIRouter(prefix="/dashboard/properties/{property_id}/cases", tags=["operator-cases"],
                    dependencies=[Depends(browser_request)])
+
+
+class OperationsPolicyInput(BaseModel):
+    severity_routes: dict[Literal["HIGH", "CRITICAL"], list[str]] = Field(default_factory=dict)
+    breach_recipients: list[str] = Field(default_factory=list)
+    camera_auto_dispatch_enabled: bool = False
+    camera_auto_dispatch_min_severity: Literal["LOW", "MEDIUM", "HIGH", "CRITICAL"] = "HIGH"
+    camera_auto_dispatch_required_capabilities: list[str] = Field(default_factory=list, max_length=20)
+    response_deadline_seconds: int = Field(default=300, ge=30, le=86400)
+
+    @field_validator("severity_routes")
+    @classmethod
+    def validate_routes(cls, routes):
+        for destinations in routes.values():
+            if len(destinations) > 20 or any(not _valid_alert_destination(item) for item in destinations):
+                raise ValueError("Alert routes must use a supported explicit destination.")
+        return routes
+
+    @field_validator("breach_recipients")
+    @classmethod
+    def validate_recipients(cls, items):
+        if len(items) > 20 or any(not _valid_alert_destination(item) for item in items):
+            raise ValueError("Breach recipients must use a supported explicit destination.")
+        return items
+
+    @field_validator("camera_auto_dispatch_required_capabilities")
+    @classmethod
+    def normalize_capabilities(cls, values):
+        return list(dict.fromkeys(value.strip().lower() for value in values if value.strip()))
+
+
+def _valid_alert_destination(value: str) -> bool:
+    import re
+    return bool(re.fullmatch(r"(?:sms|voice|whatsapp):\+[1-9][0-9]{6,14}|email:[^\s@]+@[^\s@]+\.[^\s@]+|emergency:(?:police|fire|ambulance)", value))
+
+
+def _policy_json(policy):
+    if policy is None:
+        return {"severity_routes": {}, "breach_recipients": [], "camera_auto_dispatch_enabled": False,
+                "camera_auto_dispatch_min_severity": "HIGH", "camera_auto_dispatch_required_capabilities": [],
+                "response_deadline_seconds": 300}
+    return {field: getattr(policy, field) for field in OperationsPolicyInput.model_fields}
 
 
 async def operator(principal: Principal = Depends(property_access)) -> Principal:
@@ -46,6 +89,28 @@ async def mutation(principal: Principal = Depends(operator)) -> Principal:
     return principal
 
 
+@router.get("/operations-policy")
+async def get_operations_policy(property_id: int, principal: Principal = Depends(operator), session: AsyncSession = Depends(get_session)):
+    policy = await session.get(PropertyOperationsPolicy, property_id)
+    return _policy_json(policy)
+
+
+@router.put("/operations-policy")
+async def update_operations_policy(property_id: int, body: OperationsPolicyInput, principal: Principal = Depends(mutation), session: AsyncSession = Depends(get_session)):
+    policy = await session.get(PropertyOperationsPolicy, property_id)
+    if policy is None:
+        policy = PropertyOperationsPolicy(property_id=property_id)
+        session.add(policy)
+    for field, value in body.model_dump().items():
+        setattr(policy, field, value)
+    session.add(AuditRecord(property_id=property_id, actor_subject=principal.subject,
+        action="PROPERTY_OPERATIONS_POLICY_UPDATED", resource_type="property", resource_id=str(property_id),
+        correlation_id=str(uuid4()), details={"fields": sorted(body.model_fields_set)}))
+    result = _policy_json(policy)
+    await session.commit()
+    return result
+
+
 @router.get("", response_model=CasePage)
 async def list_cases(property_id: int, source: CaseSource | None = None, status: CaseStatus | None = None,
                      severity: CaseSeverity | None = None,
@@ -58,6 +123,11 @@ async def list_cases(property_id: int, source: CaseSource | None = None, status:
 @router.get("/overview")
 async def overview(property_id: int, principal: Principal = Depends(operator), session: AsyncSession = Depends(get_session)):
     return await CaseService(session).overview(property_id)
+
+
+@router.get("/analytics/response-times")
+async def response_analytics(property_id: int, principal: Principal = Depends(operator), session: AsyncSession = Depends(get_session)):
+    return await CaseService(session).response_analytics(property_id)
 
 
 @router.get("/eligible-marshals", response_model=list[OperatorMarshal])

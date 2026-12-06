@@ -25,6 +25,7 @@ from app.models.operations import (
     NotificationAttempt,
     NotificationOutbox,
     NotificationPreference,
+    PropertyOperationsPolicy,
     UserDeviceToken,
     SourceEventReceipt,
 )
@@ -37,7 +38,7 @@ __all__ = [
     "IncidentStatusHistory", "MarshalAvailability", "MarshalLocationHistory", "MarshalPropertyCapability", "MarshalEvidence", "MarshalProfile", "MarshalOnboarding", "NotificationAttempt",
     "AssignmentMessage", "ClosureReport",
     "MQTTEventInbox",
-    "NotificationOutbox", "NotificationPreference", "Property", "PropertyMembership",
+    "NotificationOutbox", "NotificationPreference", "PropertyOperationsPolicy", "Property", "PropertyMembership",
     "SecurityEvent", "UserDeviceToken",
     "ReporterIncident", "ReporterIncidentEvidence", "ReporterIncidentTimeline",
     "SourceEventReceipt", "Track", "User", "Zone",

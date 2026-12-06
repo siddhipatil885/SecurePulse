@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 from app.models.security_event import SecurityEvent
 from app.models.operations import SourceEventReceipt
 from app.models.evidence import Evidence
+from app.services.snapshot_selection import RECORDING_SNAPSHOT_SEGMENT
 
 
 class EventRepository:
@@ -28,7 +29,11 @@ class EventRepository:
         return receipt
 
     async def evidence_types(self, event_id: int) -> set[str]:
-        return set((await self.session.scalars(select(Evidence.type).where(Evidence.event_id == event_id))).all())
+        statement = select(Evidence.type).where(
+            Evidence.event_id == event_id,
+            ~Evidence.file_path.like(f"frigate://events/%{RECORDING_SNAPSHOT_SEGMENT}%"),
+        )
+        return set((await self.session.scalars(statement)).all())
 
     async def get_receipt(
         self,

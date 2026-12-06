@@ -147,7 +147,13 @@ destinations use signed HTTPS webhooks owned by the relevant agency or
 approved integration partner; this does not directly connect to public
 emergency services. Set `ALERT_ROUTING_DESTINATIONS` to a comma-separated
 allowlist to create external outbox work for new HIGH/CRITICAL camera
-incidents. Keep `DISPATCH_NOTIFICATION_PROVIDER=disabled` until credentials,
+incidents when no property policy is configured. Property owners and dispatchers
+can configure HIGH and additional CRITICAL recipients, breach recipients,
+response deadlines, and opt-in camera auto-dispatch from the operator workspace.
+Camera auto-dispatch requires property coordinates and can require responder
+capabilities. Configure SMTP with `ALERT_SMTP_HOST`, `ALERT_SMTP_PORT`,
+`ALERT_SMTP_FROM`, and optional username/password; add `email:address` as a
+property recipient. Keep `DISPATCH_NOTIFICATION_PROVIDER=disabled` until credentials,
 agency endpoints, consent, and delivery acceptance are configured. Provider
 responses are recorded with bounded retries and idempotency keys.
 

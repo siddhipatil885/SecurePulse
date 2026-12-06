@@ -89,7 +89,7 @@ class SecurityEngine:
         else:
             self._rules: list[SecurityRule] = [
                 PersonDetectedRule(),
-                ZoneEntryRule(),
+                ZoneEntryRule(self._config),
                 LoiteringRule(self._config),
                 LineCrossingRule(self._config),
                 MultiplePersonRule(self._config),
@@ -116,6 +116,7 @@ class SecurityEngine:
         detection: DetectionEvent,
         active_detections: list[DetectionEvent] | None = None,
         current_time: datetime | None = None,
+        zones: list | None = None,
     ) -> list[SecurityEventCandidate]:
         """Evaluate *detection* against all registered rules.
 
@@ -136,11 +137,12 @@ class SecurityEngine:
         now = current_time or detection.timestamp
         object_key = (detection.source, detection.camera_id, detection.object_id)
         self._prune_ended_events(now)
-        zones = self._config.zones_for_camera(detection.camera_id)
+        active_zones = (self._config.zones_for_camera(detection.camera_id) if zones is None
+                        else [zone for zone in zones if zone.enabled and zone.camera_id == detection.camera_id])
         context = SecurityContext(
             detection=detection,
             active_detections=active_detections or [detection],
-            zones=zones,
+            zones=active_zones,
             tripwires=self._config.tripwires_for_camera(detection.camera_id),
             current_time=now,
         )
@@ -170,13 +172,19 @@ class SecurityEngine:
             return []
 
         # 2. Validate active observations.
-        if not self._is_valid(detection):
+        zone_thresholds = [zone.minimum_confidence for zone in active_zones]
+        acceptance_threshold = (self._config.confidence_threshold if zones is None
+                                else min([self._config.confidence_threshold, *zone_thresholds]))
+        if detection.confidence < acceptance_threshold:
             return []
         self._last_seen[object_key] = now
 
         # 3. Run rules (catch per-rule errors)
         triggered: list[SecurityRuleResult] = []
         for rule in self._rules:
+            if (detection.confidence < self._config.confidence_threshold
+                    and not isinstance(rule, (ZoneEntryRule, LoiteringRule))):
+                continue
             try:
                 result = rule.evaluate(context)
                 if result is not None and result.triggered:
@@ -202,8 +210,9 @@ class SecurityEngine:
             ):
                 continue
 
-            # 5. Resolve severity (config override may change it)
-            severity = self._severity_resolver.get_severity(event_type_str)
+            # 5. Honor explicit property policy, then configured override,
+            # then the event-type default.
+            severity = self._severity_resolver.get_severity(event_type_str, result.severity)
 
             candidates.append(
                 SecurityEventCandidate(
@@ -242,21 +251,3 @@ class SecurityEngine:
         expired = [key for key, ended_at in self._ended_events.items() if ended_at < cutoff]
         for key in expired:
             del self._ended_events[key]
-
-    # ------------------------------------------------------------------
-    # Private helpers
-    # ------------------------------------------------------------------
-
-    def _is_valid(self, detection: DetectionEvent) -> bool:
-        """Return ``False`` (with a log) if the detection should be dropped."""
-        if detection.confidence < self._config.confidence_threshold:
-            logger.debug(
-                "Detection dropped (low confidence): camera=%s "
-                "object=%s confidence=%.2f threshold=%.2f",
-                detection.camera_id,
-                detection.object_id,
-                detection.confidence,
-                self._config.confidence_threshold,
-            )
-            return False
-        return True

@@ -77,6 +77,45 @@ stream secrets as private files, so keep its admin and go2rtc HTTP ports
 host-local.
 Do not use `down -v`, volume removal, or a project rename for deployment.
 
+## Production HTTPS and application settings
+
+The canonical Compose stack does not include a public HTTPS reverse proxy or a
+production dashboard web server. Keep the backend and camera services on their
+private/loopback bindings and terminate TLS at the approved host or gateway.
+Serve the built dashboard with SPA fallback on the HTTPS origin, proxy `/api`
+and WebSocket upgrades to the backend, and expose only the approved HTTPS entry
+point publicly. Do not use Vite's development server as production hosting. The
+mobile apps must use the same approved HTTPS API origin. Confirm the certificate
+chain and HTTP-to-HTTPS redirect from an external client before accepting the
+deployment.
+
+Set these values in the existing ignored `backend/deployment/.env` after the
+domain, gateway and account policy are approved:
+
+```dotenv
+APP_ENV=production
+AUTH_ENABLED=true
+DASHBOARD_REGISTRATION_ENABLED=false
+JWT_SECRET=<unique random secret, at least 32 characters>
+CORS_ORIGINS=https://<approved-dashboard-host>
+```
+
+Also replace all example database and MQTT credentials with unique secrets,
+confirm the database URL points to the verified project, and back up
+`MARSHAL_IDENTITY_KEY` separately from the database before collecting identity
+documents. Keep its persistent volume and key backup together for recovery. Leave
+notification delivery disabled until approved provider credentials and receiving
+endpoints have been configured. The backend rejects production startup when
+authentication, database configuration, or a non-wildcard CORS origin is
+missing; this does not validate the reverse proxy, certificate, account policy,
+or secret quality.
+
+Before migration, review the database's current Alembic revision, compare it to
+the checked-in head, generate and inspect the upgrade SQL, and rehearse upgrade
+and restore on a disposable copy. The production migration gate in the
+[database runbook](backend-database.md#production-change-gate) still applies.
+Do not treat a successful Compose render or local test as database approval.
+
 The readiness sidecar is necessary because MediaMTX's minimal image lacks probe
 tools. Its Docker health checks fresh RTSP DESCRIBE results containing video SDP
 for every required path. Missing publishers make `video-readiness` unhealthy;

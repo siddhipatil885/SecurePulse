@@ -71,7 +71,7 @@ async def test_weapon_detection_is_opt_in_exact_label_and_confidence_gated(
 @pytest.mark.parametrize("phase", ["update", "end"])
 async def test_update_crossing_threshold_creates_review_incident_without_external_engine(phase):
     from unittest.mock import AsyncMock
-    from backend.tests.test_event_processor import make_processor, make_detection
+    from tests.test_event_processor import make_processor, make_detection
     from app.models.security_event import SecurityEvent
     from app.models.operations import NotificationOutbox, Assignment
 
@@ -96,7 +96,7 @@ async def test_update_crossing_threshold_creates_review_incident_without_externa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("enabled,confidence", [(True, 0.5), (True, 0.9), (False, 0.9)])
 async def test_source_end_preserves_firearm_review_and_peak_confidence(enabled, confidence):
-    from backend.tests.test_event_processor import make_processor, make_detection
+    from tests.test_event_processor import make_processor, make_detection
     from app.models.security_event import SecurityEvent
 
     incident = SecurityEvent(id=10, camera_id=1, property_id=1, frigate_event_id="frigate-123",
@@ -118,7 +118,7 @@ async def test_source_end_preserves_firearm_review_and_peak_confidence(enabled, 
 @pytest.mark.asyncio
 async def test_redelivered_firearm_receipt_does_not_publish_or_create_again():
     from unittest.mock import AsyncMock
-    from backend.tests.test_event_processor import make_processor, make_detection
+    from tests.test_event_processor import make_processor, make_detection
 
     publisher = AsyncMock()
     processor, session, _, repository = make_processor(publisher=publisher)
@@ -136,7 +136,7 @@ async def test_redelivered_firearm_receipt_does_not_publish_or_create_again():
 @pytest.mark.asyncio
 async def test_person_still_uses_existing_security_engine_when_weapon_feature_enabled():
     from unittest.mock import AsyncMock
-    from backend.tests.test_event_processor import make_processor, make_detection
+    from tests.test_event_processor import make_processor, make_detection
     from app.domain.security import SecurityDecision
 
     engine = AsyncMock()

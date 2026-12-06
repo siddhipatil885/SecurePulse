@@ -33,6 +33,19 @@ class SourceEventReceipt(Base):
     security_event = relationship("SecurityEvent", back_populates="source_receipts")
 
 
+class PropertyOperationsPolicy(Base):
+    """Property-owned routing and response policy; destinations are never global by default."""
+    __tablename__ = "property_operations_policies"
+
+    property_id: Mapped[int] = mapped_column(ForeignKey("properties.id", ondelete="CASCADE"), primary_key=True)
+    severity_routes: Mapped[dict[str, list[str]]] = mapped_column(JSON, nullable=False, default=dict, server_default="{}")
+    breach_recipients: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    camera_auto_dispatch_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    camera_auto_dispatch_min_severity: Mapped[str] = mapped_column(String(16), nullable=False, default="HIGH", server_default="HIGH")
+    camera_auto_dispatch_required_capabilities: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list, server_default="[]")
+    response_deadline_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=300, server_default="300")
+
+
 class IncidentStatusHistory(Base):
     __tablename__ = "incident_status_history"
     __table_args__ = (Index("ix_incident_status_history_event_time", "security_event_id", "occurred_at"),)

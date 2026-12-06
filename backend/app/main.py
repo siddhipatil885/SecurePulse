@@ -13,6 +13,8 @@ from sqlalchemy import delete
 
 from app.api.sos import router as sos_router
 from app.api.cameras import router as cameras_router
+from app.api.perimeter import router as perimeter_router
+from app.api.perimeter_dashboard import router as perimeter_dashboard_router
 from app.api.dispatch import router as dispatch_router
 from app.api.marshal import router as marshal_router
 from app.api.marshal_onboarding import router as marshal_onboarding_router
@@ -55,6 +57,7 @@ from app.services.dispatch_workers import (
     ExternalAlertDispatcher,
     RecordingFakeProvider,
     TimeoutEscalator,
+    ResponseSLAMonitor,
 )
 from app.services.event_processor import EventProcessor
 from app.services.mqtt_inbox_service import MQTTInboxService
@@ -137,6 +140,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         weapon_detection_enabled=settings.weapon_detection_enabled,
                         weapon_detection_labels=settings.parsed_weapon_detection_labels,
                         weapon_detection_min_confidence=settings.weapon_detection_min_confidence,
+                        auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
                     )
                     result = await processor.process(detection)
                     logger.info(
@@ -247,6 +251,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 weapon_detection_enabled=settings.weapon_detection_enabled,
                 weapon_detection_labels=settings.parsed_weapon_detection_labels,
                 weapon_detection_min_confidence=settings.weapon_detection_min_confidence,
+                auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
             )
 
         inbox_service.set_processor_builder(processor_builder)
@@ -291,6 +296,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         async def run_dispatch_workers() -> None:
             timeout_worker = TimeoutEscalator(session_factory)
+            sla_monitor = ResponseSLAMonitor(session_factory)
             next_location_cleanup = datetime.now(timezone.utc)
             # Preserve delivery intents by default. Recording a drill is opt-in
             # and must never silently mark a real notification as delivered.
@@ -329,6 +335,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             while True:
                 try:
                     await timeout_worker.run_once()
+                    await sla_monitor.run_once()
                     if notification_worker is not None:
                         await notification_worker.run_once()
                     if external_worker is not None:
@@ -421,6 +428,8 @@ def create_app() -> FastAPI:
     app.include_router(sos_router, prefix="/api/v1")
     app.include_router(health_router)
     app.include_router(cameras_router, prefix="/api/v1")
+    app.include_router(perimeter_router, prefix="/api/v1")
+    app.include_router(perimeter_dashboard_router, prefix="/api/v1")
     app.include_router(events_router, prefix="/api/v1")
     app.include_router(frigate_router, prefix="/api/v1")
     app.include_router(realtime_router, prefix="/api/v1")

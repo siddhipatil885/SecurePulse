@@ -5,8 +5,9 @@ from uuid import uuid4
 from sqlalchemy import Integer, String, case, cast, func, literal, null, or_, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ApplicationError
 from app.core.config import get_settings
+from app.core.exceptions import ApplicationError
+from app.domain.operator_guidance import operator_guidance
 from app.models import (Assignment, AssignmentEvent, AuditRecord, Camera, Evidence, MarshalEvidence, MarshalLocationHistory,
     IncidentStatusHistory, NotificationOutbox, Property, ReporterIncident,
     ReporterIncidentEvidence, ReporterIncidentTimeline, SecurityEvent, User)
@@ -50,11 +51,14 @@ class CaseService:
 
     def summary(self, item, source: str, assignment=None) -> CaseSummary:
         camera = source == "camera"
+        severity = item.severity if camera else ("CRITICAL" if item.incident_type == "SOS" else None)
+        guidance = operator_guidance(severity)
         return CaseSummary(
             key=f"{source}:{item.id}", source=source, source_id=item.id, property_id=item.property_id,
             incident_type=item.event_type if camera else item.incident_type,
             status=normalized_status(item.status), source_status=item.status,
-            severity=item.severity if camera else ("CRITICAL" if item.incident_type == "SOS" else None),
+            severity=severity, priority=guidance.priority,
+            recommended_action=guidance.recommended_action,
             occurred_at=item.timestamp if camera else item.created_at,
             description=item.reason if camera else item.description,
             camera_id=item.camera_id if camera else None,
@@ -186,6 +190,8 @@ class CaseService:
             key = ("camera", item.security_event_id) if item.security_event_id is not None else ("reporter", item.reporter_incident_id)
             latest.setdefault(key, item)
         items = [CaseSummary(**row, key=f"{row['source']}:{row['source_id']}",
+            priority=operator_guidance(row["severity"]).priority,
+            recommended_action=operator_guidance(row["severity"]).recommended_action,
             latest_assignment=OfferView.model_validate(latest[(row["source"], row["source_id"])])
             if (row["source"], row["source_id"]) in latest else None) for row in rows]
         return CasePage(items=items, total=total, page=page, page_size=page_size)
@@ -196,6 +202,44 @@ class CaseService:
         return {"total": sum(count for _, _, count in rows),
                 "active": sum(count for _, status, count in rows if status in {"OPEN", "ACKNOWLEDGED"}),
                 "by_source": {source: sum(count for kind, _, count in rows if kind == source) for source in ("camera", "reporter")}}
+
+    async def response_analytics(self, property_id: int):
+        """Property-scoped response rollups for the most recent 90 days."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=90)
+        rows = (await self.session.execute(select(SecurityEvent.created_at, IncidentStatusHistory.occurred_at)
+            .join(IncidentStatusHistory, IncidentStatusHistory.security_event_id == SecurityEvent.id)
+            .where(SecurityEvent.property_id == property_id, SecurityEvent.created_at >= cutoff,
+                   IncidentStatusHistory.new_status == "ACKNOWLEDGED"))).all()
+        def elapsed_seconds(start, end):
+            if start.tzinfo is None and end.tzinfo is not None:
+                start = start.replace(tzinfo=end.tzinfo)
+            elif end.tzinfo is None and start.tzinfo is not None:
+                end = end.replace(tzinfo=start.tzinfo)
+            return max(0.0, (end - start).total_seconds())
+
+        acknowledgement_seconds = sorted(elapsed_seconds(created, ack) for created, ack in rows)
+        reporter_rows = (await self.session.execute(select(ReporterIncident.created_at, ReporterIncidentTimeline.occurred_at)
+            .join(ReporterIncidentTimeline, ReporterIncidentTimeline.incident_id == ReporterIncident.id)
+            .where(ReporterIncident.property_id == property_id, ReporterIncident.created_at >= cutoff,
+                   ReporterIncidentTimeline.status == "ACKNOWLEDGED"))).all()
+        acknowledgement_seconds.extend(elapsed_seconds(created, ack) for created, ack in reporter_rows)
+        acknowledgement_seconds.sort()
+        assignment_rows = (await self.session.execute(select(Assignment.offered_at, Assignment.accepted_at)
+            .where(Assignment.property_id == property_id, Assignment.offered_at >= cutoff,
+                   Assignment.accepted_at.is_not(None)))).all()
+        acceptance_seconds = sorted(elapsed_seconds(offered, accepted)
+                                    for offered, accepted in assignment_rows if accepted is not None)
+        breach_count = await self.session.scalar(select(func.count()).select_from(NotificationOutbox).where(
+            NotificationOutbox.property_id == property_id, NotificationOutbox.kind == "RESPONSE_SLA_BREACHED",
+            NotificationOutbox.destination.like("property:%:dispatchers"), NotificationOutbox.created_at >= cutoff))
+
+        def rollup(values):
+            middle = (values[(len(values) - 1) // 2] + values[len(values) // 2]) / 2 if values else None
+            return {"count": len(values), "average_seconds": round(sum(values) / len(values), 1) if values else None,
+                    "median_seconds": round(middle, 1) if middle is not None else None}
+
+        return {"window_days": 90, "acknowledgement": rollup(acknowledgement_seconds),
+                "marshal_acceptance": rollup(acceptance_seconds), "sla_breaches": breach_count or 0}
 
     async def command(self, property_id: int, source: str, source_id: int, body: CaseCommand, actor: str):
         item = await self.get(property_id, source, source_id, lock=True)

@@ -16,6 +16,7 @@ class Settings(BaseSettings):
         case_sensitive=False,
         populate_by_name=True,
         extra="ignore",
+        env_parse_none_str="null",
     )
 
     routing_base_url: str = Field(default="", validation_alias="ROUTING_BASE_URL")
@@ -73,6 +74,9 @@ class Settings(BaseSettings):
     auth_enabled: bool = Field(default=False, validation_alias="AUTH_ENABLED")
     dashboard_registration_enabled: bool = Field(default=True, validation_alias="DASHBOARD_REGISTRATION_ENABLED")
     case_ack_timeout_seconds: int = Field(default=120, ge=0, le=86400, validation_alias="CASE_ACK_TIMEOUT_SECONDS")
+    auto_dispatch_perimeter_incidents: bool = Field(
+        default=False, validation_alias="AUTO_DISPATCH_PERIMETER_INCIDENTS"
+    )
     dispatch_notification_provider: Literal["disabled", "recording-fake", "expo", "routing"] = Field(
         default="disabled", validation_alias="DISPATCH_NOTIFICATION_PROVIDER")
     expo_push_access_token: str = Field(default='', validation_alias='EXPO_PUSH_ACCESS_TOKEN', repr=False)

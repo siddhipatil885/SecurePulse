@@ -99,10 +99,16 @@ async def bundle_media(session, storage, case, entry, limit):
             case.property_id, case.source, case.source_id, entry.id)
         if case.source == "camera":
             if evidence.frigate_snapshot(row, incident):
-                content = await evidence.frigate_snapshot_bytes(incident)
+                frame_time = evidence.frigate_recording_frame(row, incident)
+                if frame_time:
+                    content = await evidence.frigate_recording_frame_bytes(row, incident, session, frame_time)
+                    extension = ".png"
+                else:
+                    content = await evidence.frigate_snapshot_bytes(incident)
+                    extension = ".jpg"
                 if len(content) > limit:
                     raise too_large()
-                return content, ".jpg"
+                return content, extension
             path = evidence.media_path(row.file_path)
             return await run_in_threadpool(read_local, path, limit), path.suffix.lower()
     extension = EXTENSIONS.get(row.media_type)

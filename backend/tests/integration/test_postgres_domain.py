@@ -82,6 +82,51 @@ class FixedDecision:
         return SecurityDecision(event_type="INTRUSION", score=90, severity="HIGH", reason="Test fixture")
 
 
+async def test_concurrent_perimeter_replacements_preserve_one_policy(database):
+    from app.api.perimeter import replace_policy
+    from app.core.auth import Principal
+    from app.models import Zone
+    from app.schemas.perimeter import PerimeterPolicyReplace
+
+    camera = await seed(database)
+    principal = Principal('test:perimeter', frozenset({'write'}), frozenset({camera.property_id}))
+    def body(sensitivity):
+        return PerimeterPolicyReplace(zones=[{'external_id': 'entrance', 'name': 'Entrance',
+            'polygon': [{'x': 0, 'y': 0}, {'x': 1, 'y': 0}, {'x': 1, 'y': 1}],
+            'sensitivity': sensitivity}])
+    async def save(sensitivity):
+        async with database() as session:
+            owned_camera = await session.get(Camera, camera.id)
+            return await replace_policy(owned_camera, body(sensitivity), principal, session)
+    results = await asyncio.gather(save(2), save(5))
+    assert all(len(result.zones) == 1 for result in results)
+    async with database() as session:
+        rows = (await session.scalars(select(Zone).where(Zone.camera_id == camera.id))).all()
+        assert len(rows) == 1
+        assert rows[0].policy['sensitivity'] in {2, 5}
+
+
+def test_perimeter_migration_upgrades_existing_zones_without_data_loss(postgres_schema):
+    _, schema, engine = postgres_schema
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        try:
+            connection.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            config = Config('alembic.ini')
+            config.attributes['connection'] = connection
+            command.downgrade(config, '0031_marshal_note_idempotency')
+            property_id = connection.scalar(text("INSERT INTO properties (slug, name, active) VALUES (:slug, 'Migration test', true) RETURNING id"), {'slug': uuid4().hex})
+            camera_id = connection.scalar(text("INSERT INTO cameras (property_id, name, frigate_camera_name, enabled) VALUES (:property_id, 'Migration camera', :name, true) RETURNING id"), {'property_id': property_id, 'name': uuid4().hex})
+            zone_id = connection.scalar(text("INSERT INTO zones (camera_id, external_id, name, kind, coordinates, active) VALUES (:camera_id, 'legacy', 'Existing polygon', 'restricted', '[[0,0],[1,0],[1,1]]'::json, true) RETURNING id"), {'camera_id': camera_id})
+            command.upgrade(config, 'head')
+            row = connection.execute(text('SELECT name, coordinates, policy FROM zones WHERE id=:id'), {'id': zone_id}).one()
+            assert row.name == 'Existing polygon'
+            assert row.coordinates == [[0, 0], [1, 0], [1, 1]]
+            assert row.policy == {}
+        finally:
+            transaction.rollback()
+
+
 async def seed(factory):
     marker = uuid4().hex
     async with factory() as session:

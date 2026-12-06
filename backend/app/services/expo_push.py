@@ -87,7 +87,7 @@ class ExpoPushWorker:
     async def run_once(self, limit=25):
         async with self.factory() as session, session.begin():
             rows = await OutboxRepository(session).claim_batch('expo-push', datetime.now(timezone.utc), limit,
-                exclude_destination_prefixes=('sms:', 'voice:', 'whatsapp:', 'emergency:', 'webhook:'))
+                exclude_destination_prefixes=('sms:', 'voice:', 'whatsapp:', 'emergency:', 'webhook:', 'email:'))
             ids = [row.id for row in rows]
         for row_id in ids:
             try:
@@ -114,6 +114,18 @@ class ExpoPushWorker:
                         expires_at = expires_at.replace(tzinfo=timezone.utc)
                     offer_expiration = int(expires_at.timestamp())
                 if not offer_expiration or offer_expiration <= int(now.timestamp()):
+                    row.status = 'SKIPPED'
+                    return
+            if row.kind == 'RESPONSE_SLA_BREACHED':
+                payload = row.payload or {}
+                if row.security_event_id is not None:
+                    incident = await session.get(SecurityEvent, row.security_event_id)
+                    still_open = incident is not None and incident.status == 'OPEN'
+                else:
+                    reporter_id = payload.get('reporter_incident_id')
+                    report = await session.get(ReporterIncident, reporter_id) if isinstance(reporter_id, int) else None
+                    still_open = report is not None and report.status in {'RECEIVED', 'OPEN'}
+                if not still_open:
                     row.status = 'SKIPPED'
                     return
             devices, category = await self.recipients(session, row)
