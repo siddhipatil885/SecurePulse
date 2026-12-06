@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.domain.events import DetectionEvent
+from app.domain.operator_guidance import operator_guidance
 from app.domain.security import SecurityContext, SecurityDecision
 from app.integrations.security_engine import SecurityEngine, SecurityEngineError
 from app.models.camera import Camera
@@ -20,7 +21,7 @@ from app.models.alert import Alert
 from app.models.track import Track
 from app.models.evidence import Evidence
 from app.models.operations import (AuditRecord, IncidentStatusHistory, NotificationOutbox,
-    SourceEventReceipt)
+    PropertyOperationsPolicy, SourceEventReceipt)
 from app.repositories.cameras import CameraRepository
 from app.repositories.events import EventRepository
 from app.realtime.publisher import EventPublisher
@@ -413,6 +414,7 @@ class EventProcessor:
         revision: str,
     ) -> None:
         correlation_id = self._correlation_id(detection, lifecycle, revision)
+        guidance = operator_guidance(event.severity)
         await self._add(
             IncidentStatusHistory(
                 security_event_id=event.id,
@@ -437,21 +439,41 @@ class EventProcessor:
                         "camera_id": event.camera_id,
                         "severity": event.severity,
                         "event_type": event.event_type,
+                        "priority": guidance.priority,
+                        "recommended_action": guidance.recommended_action,
                     },
                 )
             )
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._queue_external_alerts(event)
-                await self._auto_dispatch_perimeter(event)
+            await self._auto_dispatch_perimeter(event)
 
     async def _auto_dispatch_perimeter(self, event: SecurityEvent) -> None:
-        """Offer urgent perimeter incidents to one eligible marshal when opted in."""
-        if not self.auto_dispatch_perimeter_incidents:
-            return
-        if event.severity not in {"HIGH", "CRITICAL"}:
-            return
-        if event.event_type not in {"ZONE_ENTRY", "LOITERING", "REPEATED_APPROACH", "MULTIPLE_PERSONS"}:
-            return
+        """Apply camera dispatch policy and create at most one offer per incident."""
+        policy = await self.session.get(PropertyOperationsPolicy, event.property_id)
+        ranks = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+        if isinstance(policy, PropertyOperationsPolicy):
+            # A property policy owns camera dispatch for that property.
+            if (not policy.camera_auto_dispatch_enabled
+                    or ranks.get(event.severity, 0) < ranks.get(policy.camera_auto_dispatch_min_severity, 3)):
+                return
+            from app.models.tenancy import Property
+
+            property_record = await self.session.get(Property, event.property_id)
+            if property_record is None or property_record.latitude is None or property_record.longitude is None:
+                logger.warning("Camera auto-dispatch skipped because property coordinates are missing",
+                               extra={"incident_id": event.id, "property_id": event.property_id})
+                return
+            required_capabilities = set(policy.camera_auto_dispatch_required_capabilities or [])
+            actor = "system:camera-auto-dispatch"
+        else:
+            if (not self.auto_dispatch_perimeter_incidents
+                    or event.severity not in {"HIGH", "CRITICAL"}
+                    or event.event_type not in {"ZONE_ENTRY", "LOITERING", "REPEATED_APPROACH", "MULTIPLE_PERSONS"}):
+                return
+            required_capabilities = None
+            actor = "system:perimeter_dispatch"
+
         from app.services.dispatch_service import DispatchService
 
         request_key = hashlib.sha256((event.incident_key or f"perimeter:{event.id}").encode()).hexdigest()[:40]
@@ -461,22 +483,32 @@ class EventProcessor:
                     incident_id=event.id,
                     property_id=event.property_id,
                     expires_in_seconds=300,
-                    actor_subject="system:perimeter_dispatch",
+                    actor_subject=actor,
                     correlation_id=f"perimeter-dispatch:{request_key}",
+                    required_capabilities=required_capabilities,
                     request_key=request_key,
                 )
         except Exception:
-            # A detection remains a valid incident if dispatch is unavailable;
-            # leave it for the existing operator workflow and let ingestion
-            # retry on a later event update.
-            logger.exception("Automatic perimeter dispatch failed", extra={
+            logger.exception("Automatic camera dispatch failed", extra={
                 "security_event_id": event.id, "property_id": event.property_id,
             })
 
     async def _queue_external_alerts(self, event):
         incident_key = event.incident_key or str(event.id)
-        destinations = (self.property_alert_destinations.get(event.property_id, ())
-                        if self.property_alert_destinations is not None else self.alert_routing_destinations)
+        guidance = operator_guidance(event.severity)
+        policy = await self.session.get(PropertyOperationsPolicy, event.property_id)
+        if isinstance(policy, PropertyOperationsPolicy):
+            ranks = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+            destinations = tuple(
+                destination
+                for threshold, configured in (policy.severity_routes or {}).items()
+                if ranks.get(threshold, 99) <= ranks.get(event.severity, 0)
+                for destination in configured
+            )
+        elif self.property_alert_destinations is not None:
+            destinations = self.property_alert_destinations.get(event.property_id, ())
+        else:
+            destinations = self.alert_routing_destinations
         for destination in dict.fromkeys(destinations):
             digest = hashlib.sha256(f"{incident_key}:{destination}".encode()).hexdigest()
             key = f"incident:{digest}:external"
@@ -485,7 +517,9 @@ class EventProcessor:
             await self._add(NotificationOutbox(property_id=event.property_id, security_event_id=event.id,
                 kind='INCIDENT_EXTERNAL_ALERT', destination=destination, dedupe_key=key, status='PENDING',
                 payload={'incident_id': event.id, 'camera_id': event.camera_id, 'severity': event.severity,
-                         'event_type': event.event_type, 'reason': event.reason}))
+                         'event_type': event.event_type, 'reason': event.reason,
+                         'priority': guidance.priority,
+                         'recommended_action': guidance.recommended_action}))
 
     async def _apply_correlated_decision(
         self,
@@ -512,6 +546,7 @@ class EventProcessor:
         incident.event_type = decision.event_type
         incident.score = decision.score
         incident.reason = decision.reason
+        guidance = operator_guidance(incident.severity)
         correlation_id = self._correlation_id(
             detection, "severity_escalation", str(decision.metadata.get("policy_version", "0"))
         )
@@ -523,6 +558,8 @@ class EventProcessor:
                      "new_severity": decision.severity,
                      "previous_event_type": previous_event_type,
                      "new_event_type": decision.event_type, "reason": decision.reason,
+                     "priority": guidance.priority,
+                     "recommended_action": guidance.recommended_action,
                      "policy_version": decision.metadata.get("policy_version")}))
         digest = hashlib.sha256((incident.incident_key or str(incident.id)).encode()).hexdigest()
         await self._add(NotificationOutbox(property_id=incident.property_id,
@@ -532,6 +569,8 @@ class EventProcessor:
             payload={"incident_id": incident.id, "previous_severity": previous_severity,
                      "severity": decision.severity, "event_type": decision.event_type,
                      "reason": decision.reason,
+                     "priority": guidance.priority,
+                     "recommended_action": guidance.recommended_action,
                      "policy_version": decision.metadata.get("policy_version")}))
         if incident.severity in {"HIGH", "CRITICAL"}:
             if previous_severity not in {'HIGH', 'CRITICAL'}:

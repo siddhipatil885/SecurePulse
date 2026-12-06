@@ -57,6 +57,7 @@ from app.services.dispatch_workers import (
     ExternalAlertDispatcher,
     RecordingFakeProvider,
     TimeoutEscalator,
+    ResponseSLAMonitor,
 )
 from app.services.event_processor import EventProcessor
 from app.services.mqtt_inbox_service import MQTTInboxService
@@ -289,6 +290,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         async def run_dispatch_workers() -> None:
             timeout_worker = TimeoutEscalator(session_factory)
+            sla_monitor = ResponseSLAMonitor(session_factory)
             next_location_cleanup = datetime.now(timezone.utc)
             # Preserve delivery intents by default. Recording a drill is opt-in
             # and must never silently mark a real notification as delivered.
@@ -327,6 +329,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             while True:
                 try:
                     await timeout_worker.run_once()
+                    await sla_monitor.run_once()
                     if notification_worker is not None:
                         await notification_worker.run_once()
                     if external_worker is not None:
