@@ -34,6 +34,7 @@ def test_models_are_registered_with_shared_metadata() -> None:
         "notification_preferences",
         "properties",
         "property_memberships",
+        "property_operations_policies",
         "reporter_incident_evidence",
         "reporter_incident_timeline",
         "reporter_incidents",

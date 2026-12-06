@@ -73,7 +73,9 @@ class TwilioAlertProvider:
     def _message(event_type: str, payload: dict[str, Any]) -> str:
         severity = str(payload.get("severity", "unknown")).upper()
         incident_id = payload.get("incident_id") or payload.get("security_event_id", "unknown")
-        return f"SecurePulse {severity} alert. Incident {incident_id}. Event: {event_type}."
+        priority = str(payload.get("priority", "Review"))
+        action = str(payload.get("recommended_action", "Review the incident in SecurePulse."))
+        return f"SecurePulse {severity} alert. Incident {incident_id}. Priority {priority}. {action} Event: {event_type}."
 
 
 class EmergencyWebhookProvider:
