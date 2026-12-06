@@ -64,6 +64,12 @@ class Settings(BaseSettings):
     use_local_security_engine: bool = Field(
         default=False, validation_alias="USE_LOCAL_SECURITY_ENGINE"
     )
+    weapon_detection_enabled: bool = Field(default=False, validation_alias="WEAPON_DETECTION_ENABLED")
+    weapon_detection_min_confidence: float = Field(default=0.8, ge=0, le=1, validation_alias="WEAPON_DETECTION_MIN_CONFIDENCE")
+    weapon_detection_labels: str = Field(
+        default="firearm",
+        validation_alias="WEAPON_DETECTION_LABELS",
+    )
     auth_enabled: bool = Field(default=False, validation_alias="AUTH_ENABLED")
     dashboard_registration_enabled: bool = Field(default=True, validation_alias="DASHBOARD_REGISTRATION_ENABLED")
     case_ack_timeout_seconds: int = Field(default=120, ge=0, le=86400, validation_alias="CASE_ACK_TIMEOUT_SECONDS")
@@ -239,6 +245,13 @@ class Settings(BaseSettings):
             for destination in self.alert_routing_destinations.split(",")
             if destination.strip()
         )
+
+    @property
+    def parsed_weapon_detection_labels(self) -> tuple[str, ...]:
+        """Return the exact Frigate labels trusted by the opt-in weapon classifier."""
+        return tuple(dict.fromkeys(
+            label.strip().casefold() for label in self.weapon_detection_labels.split(",") if label.strip()
+        ))
 
 
 @lru_cache

@@ -1,0 +1,73 @@
+{
+  "purpose": "Local pipeline trial only; checkpoint is not deployable",
+  "deployment_ready": false,
+  "training": {
+    "device": "cpu",
+    "epochs": 3,
+    "input_size": 320,
+    "batch": 2,
+    "starting_checkpoint_sha256": "54c0651ef2d866584f9dcdcbd2a60c9f8fb0ee9e444af3dfd67b8c1e023f75f4",
+    "yolov7_commit": "a207844b1ce82d204ab36d87d496728d3d2348e7",
+    "cpu_patch_sha256": "18a8ab305fbecc40fb9f6b2a5d15fde493b566600c04d4681c25aa71b5665133"
+  },
+  "dataset": {
+    "source": "https://huggingface.co/datasets/Simuletic/cctv-weapon-dataset",
+    "revision": "399e79f8075c3fc091b85fa0819373652c66c409",
+    "license": "CC BY 4.0",
+    "modifications": "Class 1 renamed weapon -> firearm; scene-grouped train/val/test split",
+    "counts": {
+      "train": {
+        "images": 90,
+        "person": 88,
+        "firearm": 84
+      },
+      "val": {
+        "images": 33,
+        "person": 33,
+        "firearm": 33
+      },
+      "test": {
+        "images": 18,
+        "person": 18,
+        "firearm": 13
+      }
+    }
+  },
+  "held_out_test": {
+    "images": 18,
+    "person_labels": 18,
+    "firearm_labels": 13,
+    "firearm_precision": 0.000832,
+    "firearm_recall": 0.154,
+    "firearm_map50": 0.000139,
+    "firearm_map50_95": 3.49e-05,
+    "person_map50": 0.00156,
+    "note": "Metrics reported by upstream test.py; fractions, not percentages; synthetic scenes only; no hard negatives"
+  },
+  "export": {
+    "purpose": "trained checkpoint export parity on one image, not accuracy validation",
+    "classes": [
+      "person",
+      "firearm"
+    ],
+    "input_size": 320,
+    "decoded_shape": [
+      1,
+      6300,
+      7
+    ],
+    "max_absolute_error": 0.00335693359375,
+    "adapted_shape": [
+      1,
+      20,
+      7
+    ],
+    "detections_above_adapter_threshold": 0,
+    "checkpoint_sha256": "d4fbdb89f6fe6fbe0d42dd2a9c14c27f34ee2a209dc82828c686aefb84e69e7d",
+    "raw_sha256": "0f3bf3515dac38a8abe22f5d69f14fca09f11c9029a484b8b157ac1646fe8d43",
+    "adapted_sha256": "a79e5ddd3e29841bab82fd11f96eecdc1b42f5a26a1115f2382cf210a6c908fc",
+    "image_sha256": "f97884d143618807a2cf62102d8bc573660e9c7137f10db53526bc52422f2111",
+    "gpu_tested": false
+  },
+  "gpu_execution_verified": false
+}

@@ -1,0 +1,124 @@
+"""Prepare a two-class YOLO dataset and invoke an external upstream YOLOv7 checkout.
+
+No model loading, downloads, camera access, or production changes occur here.
+Export produces an intermediate ONNX file, NOT a Frigate 0.13.2 engine.
+"""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+
+
+def prepare(root: Path, output: Path) -> dict:
+    root = root.resolve()
+    seen = {}
+    counts = {}
+    for split in ("train", "val", "test"):
+        images = sorted(p for p in (root / "images" / split).rglob("*")
+                        if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
+        if not images:
+            raise ValueError(f"No images in {split}")
+        classes = [0, 0]
+        stems = set()
+        for image in images:
+            relative = image.relative_to(root / "images" / split).with_suffix(".txt")
+            if relative in stems:
+                raise ValueError(f"Multiple images share label {relative}")
+            stems.add(relative)
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            if digest in seen and seen[digest] != split:
+                raise ValueError(f"Image content leaks between {seen[digest]} and {split}: {image}")
+            seen[digest] = split
+            label = root / "labels" / split / relative
+            if not label.is_file():
+                raise ValueError(f"Missing label: {label}; use an empty file for a verified negative")
+            for line in label.read_text().splitlines():
+                values = line.split()
+                if len(values) != 5 or values[0] not in {"0", "1"}:
+                    raise ValueError(f"Expected class 0=person or 1=firearm and four coordinates: {label}")
+                x, y, w, h = map(float, values[1:])
+                if (not all(math.isfinite(v) for v in (x, y, w, h)) or
+                        not (0 <= x <= 1 and 0 <= y <= 1 and 0 < w <= 1 and 0 < h <= 1) or
+                        min(x-w/2, y-h/2) < -1e-5 or max(x+w/2, y+h/2) > 1+1e-5):
+                    raise ValueError(f"Invalid normalized bounding box: {label}")
+                classes[int(values[0])] += 1
+        if not all(classes):
+            raise ValueError(f"Both person and firearm annotations are required in {split}")
+        counts[split] = {"images": len(images), "person": classes[0], "firearm": classes[1]}
+    data = {split: str(root / "images" / split) for split in counts}
+    data.update(nc=2, names=["person", "firearm"])
+    # JSON is valid YAML and escapes paths safely on both Windows and Linux.
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(data, indent=2) + "\n")
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    prep = sub.add_parser("prepare")
+    prep.add_argument("--dataset", type=Path, required=True)
+    prep.add_argument("--output", type=Path, required=True)
+    for action in ("train", "evaluate", "export"):
+        task = sub.add_parser(action)
+        task.add_argument("--yolov7", type=Path, required=True)
+        task.add_argument("--weights", type=Path, required=True)
+        task.add_argument("--size", type=int, default=640)
+        if action != "export":
+            task.add_argument("--data", type=Path, required=True)
+            task.add_argument("--batch", type=int, default=2)
+            task.add_argument("--device", default="0")
+        if action == "train":
+            task.add_argument("--epochs", type=int, default=100)
+            task.add_argument("--workers", type=int, default=2)
+            task.add_argument("--project", type=Path)
+        elif action == "evaluate":
+            task.add_argument("--project", type=Path)
+    args = parser.parse_args()
+    if args.action == "prepare":
+        print(json.dumps(prepare(args.dataset, args.output), indent=2))
+        return
+    repo = args.yolov7.resolve()
+    if not args.weights.is_file() or args.size <= 0 or args.size % 32:
+        parser.error("Weights must exist; size must be a positive multiple of 32")
+    script = {"train": "train.py", "evaluate": "test.py", "export": "export.py"}[args.action]
+    if not (repo / script).is_file():
+        parser.error(f"Expected upstream YOLOv7 script: {repo / script}")
+    command = [sys.executable, script, "--weights", str(args.weights.resolve())]
+    if args.action == "export":
+        if args.weights.resolve().with_suffix(".onnx").exists():
+            parser.error("An ONNX file already exists beside the weights; move it before exporting")
+        command += ["--grid", "--img-size", str(args.size), str(args.size), "--device", "cpu"]
+    else:
+        data = json.loads(args.data.read_text())
+        if data.get("names") != ["person", "firearm"] or data.get("nc") != 2:
+            parser.error("Use the two-class dataset file generated by prepare")
+        if args.batch < 1:
+            parser.error("Batch size must be positive")
+        command += ["--data", str(args.data.resolve()), "--batch-size", str(args.batch),
+                    "--device", args.device]
+        if args.action == "train":
+            if args.epochs < 1 or args.workers < 0:
+                parser.error("Epochs must be positive and workers nonnegative")
+            command += ["--img-size", str(args.size), str(args.size), "--epochs", str(args.epochs),
+                        "--workers", str(args.workers), "--cfg", "cfg/training/yolov7.yaml",
+                        "--hyp", "data/hyp.scratch.custom.yaml", "--name", "securepulse-person-firearm"]
+            if args.project:
+                command += ["--project", str(args.project.resolve())]
+        else:
+            command += ["--img-size", str(args.size), "--task", "test", "--conf-thres", "0.001"]
+            if args.project:
+                command += ["--project", str(args.project.resolve())]
+    subprocess.run(command, cwd=repo, check=True)
+    if args.action == "export":
+        artifact = args.weights.resolve().with_suffix(".onnx")
+        if not artifact.is_file():
+            raise RuntimeError("Upstream exporter did not produce ONNX; inspect its error output")
+        print(f"Intermediate ONNX: {artifact}. NOT a Frigate 0.13.2 engine.")
+
+
+if __name__ == "__main__":
+    main()

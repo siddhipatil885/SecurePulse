@@ -134,6 +134,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         ),
                         alert_routing_destinations=settings.parsed_alert_routing_destinations,
                         property_alert_destinations=settings.property_alert_destinations,
+                        weapon_detection_enabled=settings.weapon_detection_enabled,
+                        weapon_detection_labels=settings.parsed_weapon_detection_labels,
+                        weapon_detection_min_confidence=settings.weapon_detection_min_confidence,
                     )
                     result = await processor.process(detection)
                     logger.info(
@@ -241,6 +244,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 ),
                 alert_routing_destinations=settings.parsed_alert_routing_destinations,
                 property_alert_destinations=settings.property_alert_destinations,
+                weapon_detection_enabled=settings.weapon_detection_enabled,
+                weapon_detection_labels=settings.parsed_weapon_detection_labels,
+                weapon_detection_min_confidence=settings.weapon_detection_min_confidence,
             )
 
         inbox_service.set_processor_builder(processor_builder)
