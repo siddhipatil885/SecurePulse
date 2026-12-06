@@ -682,6 +682,10 @@ class DispatchService:
             longitude = incident.longitude
             if latitude is not None and longitude is not None:
                 destination = (latitude, longitude)
+        elif isinstance(incident, SecurityEvent):
+            property_record = await self.session.get(Property, property_id)
+            if property_record is not None and property_record.latitude is not None and property_record.longitude is not None:
+                destination = (property_record.latitude, property_record.longitude)
         priority = "EMERGENCY" if isinstance(incident, ReporterIncident) and incident.incident_type == "SOS" else (
             "HIGH" if getattr(incident, "severity", None) in {"HIGH", "CRITICAL"} else "NORMAL")
 

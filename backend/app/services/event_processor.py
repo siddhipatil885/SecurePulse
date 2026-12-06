@@ -21,7 +21,7 @@ from app.models.alert import Alert
 from app.models.track import Track
 from app.models.evidence import Evidence
 from app.models.operations import (AuditRecord, IncidentStatusHistory, NotificationOutbox,
-    SourceEventReceipt)
+    PropertyOperationsPolicy, SourceEventReceipt)
 from app.repositories.cameras import CameraRepository
 from app.repositories.events import EventRepository
 from app.realtime.publisher import EventPublisher
@@ -395,11 +395,20 @@ class EventProcessor:
             )
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._queue_external_alerts(event)
+            await self._maybe_auto_dispatch_camera_incident(event)
 
     async def _queue_external_alerts(self, event):
         incident_key = event.incident_key or str(event.id)
         guidance = operator_guidance(event.severity)
-        for destination in dict.fromkeys(self.alert_routing_destinations):
+        policy = await self.session.get(PropertyOperationsPolicy, event.property_id)
+        if policy is None:
+            destinations = self.alert_routing_destinations
+        else:
+            rank = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+            destinations = tuple(destination for threshold, configured in (policy.severity_routes or {}).items()
+                                 if rank.get(threshold, 99) <= rank.get(event.severity, 0)
+                                 for destination in configured)
+        for destination in dict.fromkeys(destinations):
             digest = hashlib.sha256(f"{incident_key}:{destination}".encode()).hexdigest()
             key = f"incident:{digest}:external"
             if await self.session.scalar(select(NotificationOutbox.id).where(NotificationOutbox.dedupe_key == key)) is not None:
@@ -410,6 +419,27 @@ class EventProcessor:
                          'event_type': event.event_type, 'reason': event.reason,
                          'priority': guidance.priority,
                          'recommended_action': guidance.recommended_action}))
+
+    async def _maybe_auto_dispatch_camera_incident(self, event: SecurityEvent) -> None:
+        policy = await self.session.get(PropertyOperationsPolicy, event.property_id)
+        if policy is None or not policy.camera_auto_dispatch_enabled:
+            return
+        rank = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+        if rank.get(event.severity, 0) < rank.get(policy.camera_auto_dispatch_min_severity, 3):
+            return
+        from app.models.tenancy import Property
+        property_record = await self.session.get(Property, event.property_id)
+        if property_record is None or property_record.latitude is None or property_record.longitude is None:
+            logger.warning("Camera auto-dispatch skipped because property coordinates are missing",
+                           extra={"incident_id": event.id, "property_id": event.property_id})
+            return
+        from app.services.dispatch_service import DispatchService
+        await DispatchService(self.session).dispatch_next(
+            incident_id=event.id, property_id=event.property_id, expires_in_seconds=300,
+            actor_subject="system:camera-auto-dispatch",
+            correlation_id=f"camera-auto-dispatch:{event.id}",
+            required_capabilities=set(policy.camera_auto_dispatch_required_capabilities or []),
+        )
 
     async def _apply_correlated_decision(
         self,
@@ -467,6 +497,7 @@ class EventProcessor:
                 await self._queue_external_alerts(incident)
             await self._add(Alert(camera_id=incident.camera_id,
                 security_event_id=incident.id, severity=incident.severity, status="ACTIVE"))
+        await self._maybe_auto_dispatch_camera_incident(incident)
         return True
 
     @staticmethod

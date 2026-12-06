@@ -79,6 +79,11 @@ class Settings(BaseSettings):
     emergency_ambulance_webhook_url: str = Field(default="", validation_alias="EMERGENCY_AMBULANCE_WEBHOOK_URL")
     emergency_webhook_secret: str = Field(default="", validation_alias="EMERGENCY_WEBHOOK_SECRET", repr=False)
     alert_routing_destinations: str = Field(default="", validation_alias="ALERT_ROUTING_DESTINATIONS")
+    alert_smtp_host: str = Field(default="", validation_alias="ALERT_SMTP_HOST")
+    alert_smtp_port: int = Field(default=587, ge=1, le=65535, validation_alias="ALERT_SMTP_PORT")
+    alert_smtp_username: str = Field(default="", validation_alias="ALERT_SMTP_USERNAME")
+    alert_smtp_password: str = Field(default="", validation_alias="ALERT_SMTP_PASSWORD", repr=False)
+    alert_smtp_from: str = Field(default="", validation_alias="ALERT_SMTP_FROM")
     evidence_root: str = Field(default="", validation_alias="EVIDENCE_ROOT")
     marshal_identity_key: str = Field(default='', validation_alias='MARSHAL_IDENTITY_KEY', repr=False)
     marshal_identity_root: str = Field(default='', validation_alias='MARSHAL_IDENTITY_ROOT')
@@ -205,6 +210,10 @@ class Settings(BaseSettings):
             bool(self.twilio_account_sid) != bool(self.twilio_auth_token)
         ):
             raise ValueError("TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN must be configured together")
+        if bool(self.alert_smtp_username) != bool(self.alert_smtp_password):
+            raise ValueError("ALERT_SMTP_USERNAME and ALERT_SMTP_PASSWORD must be configured together")
+        if self.alert_smtp_host and not self.alert_smtp_from:
+            raise ValueError("ALERT_SMTP_FROM is required when ALERT_SMTP_HOST is configured")
         if self.app_env in {"staging", "production"} and not self.database_url:
             raise ValueError("DATABASE_URL must be configured in staging and production")
         if not self.parsed_cors_origins:

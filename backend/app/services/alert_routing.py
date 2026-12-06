@@ -6,9 +6,12 @@ contacted unless routing is enabled and its credentials or endpoint is set.
 """
 
 from dataclasses import dataclass
+import asyncio
+from email.message import EmailMessage
 import hashlib
 import hmac
 import json
+import smtplib
 from typing import Any
 
 import httpx
@@ -67,7 +70,9 @@ class TwilioAlertProvider:
     def _message(event_type: str, payload: dict[str, Any]) -> str:
         severity = str(payload.get("severity", "unknown")).upper()
         incident_id = payload.get("incident_id") or payload.get("security_event_id", "unknown")
-        return f"SecurePulse {severity} alert. Incident {incident_id}. Event: {event_type}."
+        priority = str(payload.get("priority", "Review"))
+        action = str(payload.get("recommended_action", "Review the incident in SecurePulse."))
+        return f"SecurePulse {severity} alert. Incident {incident_id}. Priority {priority}. {action} Event: {event_type}."
 
 
 class EmergencyWebhookProvider:
@@ -98,15 +103,67 @@ class EmergencyWebhookProvider:
                              metadata={"agency": agency})
 
 
+@dataclass(frozen=True)
+class SMTPConfig:
+    host: str
+    port: int
+    username: str = ""
+    password: str = ""
+    sender: str = ""
+
+
+class SMTPIncidentEmailProvider:
+    """Send queued incident notices over authenticated STARTTLS SMTP."""
+    name = "smtp-email"
+
+    def __init__(self, config: SMTPConfig):
+        self.config = config
+
+    async def deliver(self, destination: str, event_type: str, payload: dict[str, Any],
+                      idempotency_key: str) -> DeliveryResult:
+        recipient = destination.removeprefix("email:")
+        if not self.config.host or not self.config.sender or not recipient:
+            return DeliveryResult(False, error="smtp_not_configured")
+        message = EmailMessage()
+        message["From"] = self.config.sender
+        message["To"] = recipient
+        message["Subject"] = f"SecurePulse {str(payload.get('severity', 'incident')).upper()} incident alert"
+        message["X-SecurePulse-Idempotency-Key"] = idempotency_key
+        message.set_content(
+            f"SecurePulse incident notification\n\n"
+            f"Incident: {payload.get('incident_id', 'unknown')}\n"
+            f"Severity: {payload.get('severity', 'unknown')}\n"
+            f"Event: {event_type}\n"
+            f"Priority: {payload.get('priority', 'UNRATED')}\n"
+            f"Recommended action: {payload.get('recommended_action', 'Review the incident in SecurePulse.')}\n"
+        )
+        try:
+            await asyncio.to_thread(self._send, message)
+        except Exception as error:
+            return DeliveryResult(False, error=f"smtp_delivery_failed_{type(error).__name__}")
+        return DeliveryResult(True, metadata={"channel": "email"})
+
+    def _send(self, message: EmailMessage) -> None:
+        with smtplib.SMTP(self.config.host, self.config.port, timeout=15) as client:
+            client.ehlo()
+            client.starttls()
+            client.ehlo()
+            if self.config.username:
+                client.login(self.config.username, self.config.password)
+            client.send_message(message)
+
+
 class AlertRoutingProvider:
     """Route explicit destinations to Twilio or an emergency agency webhook."""
 
     name = "external-alert-routing"
 
     def __init__(self, twilio: TwilioAlertProvider | None,
-                 emergency: EmergencyWebhookProvider | None):
+                 emergency: EmergencyWebhookProvider | None,
+                 email: SMTPIncidentEmailProvider | None = None):
         self.twilio = twilio
         self.emergency = emergency
+        self.email = email
 
     async def deliver(self, destination: str, event_type: str, payload: dict[str, Any],
                       idempotency_key: str) -> DeliveryResult:
@@ -118,4 +175,8 @@ class AlertRoutingProvider:
             if not self.emergency:
                 return DeliveryResult(False, error="emergency_webhook_not_configured")
             return await self.emergency.deliver(destination, event_type, payload, idempotency_key)
+        if destination.startswith("email:"):
+            if not self.email:
+                return DeliveryResult(False, error="smtp_not_configured")
+            return await self.email.deliver(destination, event_type, payload, idempotency_key)
         return DeliveryResult(False, error="unsupported_external_destination")

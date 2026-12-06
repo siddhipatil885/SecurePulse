@@ -92,11 +92,6 @@ request nearby backup, coordinate in a shared chat, assign task labels, capture
 photos or videos, and upload field evidence. Incident and field media use
 short-lived authenticated grants. Supervisors review the investigation and
 either close the incident or return it to the marshal.
-If a chat, backup request or evidence upload loses its response, retrying while
-the app remains open reuses the same idempotency key. The message draft and an
-unconfirmed evidence file remain available for retry. These pending requests are
-in memory and do not survive force-stop or app restart; verify that recovery on
-physical devices before treating it as process-restart recovery.
 Navigation opens an external maps app using the supplied coordinates or property
 address. During active assignments, the app requests foreground and background
 location access and requests high-accuracy points every five seconds, including
@@ -112,11 +107,39 @@ marshal signs out.
 Location and push behavior still need physical-device acceptance using an EAS
 development/release build; Expo Go cannot verify either background service.
 
+## Offline retry recovery
+
+Assignment status updates (`accept`, `decline`, progress transitions), field
+notes, and incident chat messages that fail with a transient network or 5xx/429
+error are saved to an origin- and account-scoped `SecureStore` retry queue
+(`offlineQueue.ts`, max 50 items per account, exponential backoff from 2s to
+60s, max 8 attempts).
+
+- **Account scoping & HTTP 401 pause-and-preserve**: Queued actions are bound to
+  `(origin, accountId)`. An HTTP `401` expires the active session without
+  clearing the queue or re-entering the queue lock, pausing synchronization until
+  the same account re-authenticates. A different account signing in on the same
+  device cannot view or replay another account's queued actions.
+- **Explicit sign-out**: Signing out explicitly clears only the signing-out
+  account's offline queue.
+- **Note idempotency**: Field notes generate a stable `client_request_id` on
+  creation and reuse it on every retry. Backend migration
+  `0031_marshal_note_idempotency` enforces uniqueness per
+  `(assignment_id, actor_subject, client_request_id)` so lost-response retries
+  return the original saved note without duplicating events, and conflicting
+  payloads return `409`.
+- **Queue capacity**: When 50 items are already queued, new offline actions are
+  explicitly rejected with `"Offline queue is full. Your new action has not been saved. Please reconnect and synchronize pending actions before trying again."`
+  so existing queued work is never silently discarded.
+
+Physical-device cellular disconnect/reconnect behavior still requires external
+device acceptance testing.
+
 ## Verification
 
 ```sh
 npm run typecheck
-npm run test:recovery
+node --test tests/activeLocation.test.cjs tests/localization.test.cjs tests/offlineQueue.test.cjs
 npx expo-doctor@latest
 npx expo export --platform android --platform ios --output-dir dist
 # from backend/

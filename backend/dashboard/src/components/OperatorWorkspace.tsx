@@ -255,6 +255,11 @@ export default function OperatorWorkspace({ propertyId, initialCameraId, refresh
   const [data, setData] = useState<Page<CaseSummary> | null>(null); const [error, setError] = useState('');
   const [fleet, setFleet] = useState<MarshalFleet[] | null>(null); const [fleetError, setFleetError] = useState('');
   const [loading, setLoading] = useState(true); const [revision, setRevision] = useState(0);
+  const [opsPolicy, setOpsPolicy] = useState<{ severity_routes: Record<string, string[]>; breach_recipients: string[]; camera_auto_dispatch_enabled: boolean; camera_auto_dispatch_min_severity: string; camera_auto_dispatch_required_capabilities: string[]; response_deadline_seconds: number } | null>(null);
+  const [opsRecipients, setOpsRecipients] = useState(''); const [criticalRecipients, setCriticalRecipients] = useState('');
+  const [dispatchCapabilities, setDispatchCapabilities] = useState('');
+  const [breachRecipients, setBreachRecipients] = useState(''); const [policySaving, setPolicySaving] = useState(false); const [policyMessage, setPolicyMessage] = useState('');
+  const [responseAnalytics, setResponseAnalytics] = useState<{ window_days: number; acknowledgement: { count: number; average_seconds: number | null; median_seconds: number | null }; marshal_acceptance: { count: number; average_seconds: number | null; median_seconds: number | null }; sla_breaches: number } | null>(null);
   useEffect(() => {
     const abort = new AbortController();
     const query = new URLSearchParams({ page: String(page), page_size: '20' });
@@ -274,9 +279,51 @@ export default function OperatorWorkspace({ propertyId, initialCameraId, refresh
       .catch(error => { if (!abort.signal.aborted) setFleetError(message(error)); });
     return () => abort.abort();
   }, [propertyId, revision, refreshVersion]);
+  useEffect(() => {
+    const abort = new AbortController();
+    request<typeof opsPolicy>(`/properties/${propertyId}/cases/operations-policy`, { signal: abort.signal })
+      .then(value => { if (!abort.signal.aborted && value) { setOpsPolicy(value); setOpsRecipients((value.severity_routes.HIGH || []).join(', ')); setCriticalRecipients((value.severity_routes.CRITICAL || []).join(', ')); setBreachRecipients(value.breach_recipients.join(', ')); setDispatchCapabilities(value.camera_auto_dispatch_required_capabilities.join(', ')); } })
+      .catch(error => { if (!abort.signal.aborted) setPolicyMessage(message(error)); });
+    return () => abort.abort();
+  }, [propertyId, refreshVersion]);
+  useEffect(() => {
+    const abort = new AbortController();
+    request<typeof responseAnalytics>(`/properties/${propertyId}/cases/analytics/response-times`, { signal: abort.signal })
+      .then(value => { if (!abort.signal.aborted && value) setResponseAnalytics(value); })
+      .catch(() => { if (!abort.signal.aborted) setResponseAnalytics(null); });
+    return () => abort.abort();
+  }, [propertyId, revision, refreshVersion]);
+  async function saveOperationsPolicy(event: FormEvent) {
+    event.preventDefault(); if (!opsPolicy || policySaving) return;
+    const split = (value: string) => value.split(',').map(item => item.trim()).filter(Boolean);
+    setPolicySaving(true); setPolicyMessage('');
+    try {
+      const updated = await request<typeof opsPolicy>(`/properties/${propertyId}/cases/operations-policy`, { method: 'PUT', body: JSON.stringify({
+        ...opsPolicy, severity_routes: { HIGH: split(opsRecipients), CRITICAL: split(criticalRecipients) },
+        breach_recipients: split(breachRecipients), camera_auto_dispatch_required_capabilities: split(dispatchCapabilities),
+      }) });
+      if (updated) { setOpsPolicy(updated); setPolicyMessage('Operations policy saved.'); }
+    } catch (error) { setPolicyMessage(message(error)); }
+    finally { setPolicySaving(false); }
+  }
   const changed = () => { setRevision(value => value + 1); onChanged(); };
   const filterChanged = () => { setPage(1); setLoading(true); };
-  return <><section className="incident-panel" aria-label={t('Marshal fleet', language)}><h2>{t('Marshal fleet', language)}</h2>
+  return <><section className="incident-panel" aria-label="Response analytics"><h2>Response analytics</h2>
+    {responseAnalytics ? <p>Last {responseAnalytics.window_days} days · Acknowledgement average {responseAnalytics.acknowledgement.average_seconds === null ? 'n/a' : `${responseAnalytics.acknowledgement.average_seconds}s`} ({responseAnalytics.acknowledgement.count}) · Marshal acceptance average {responseAnalytics.marshal_acceptance.average_seconds === null ? 'n/a' : `${responseAnalytics.marshal_acceptance.average_seconds}s`} ({responseAnalytics.marshal_acceptance.count}) · SLA breaches {responseAnalytics.sla_breaches}</p> : <p role="status">Response analytics are unavailable.</p>}
+  </section><section className="incident-panel" aria-label="Property operations policy"><h2>Alerting, dispatch and response targets</h2>
+    {opsPolicy ? <form className="incident-filters" onSubmit={saveOperationsPolicy}>
+      <label>HIGH alert recipients<input value={opsRecipients} onChange={event => setOpsRecipients(event.target.value)} placeholder="email:ops@example.com, sms:+15551234567" /></label>
+      <label>Additional CRITICAL recipients<input value={criticalRecipients} onChange={event => setCriticalRecipients(event.target.value)} placeholder="voice:+15551234567" /></label>
+      <label>SLA breach recipients<input value={breachRecipients} onChange={event => setBreachRecipients(event.target.value)} placeholder="email:supervisor@example.com" /></label>
+      <label>Response deadline (seconds)<input type="number" min={30} max={86400} value={opsPolicy.response_deadline_seconds} onChange={event => setOpsPolicy({ ...opsPolicy, response_deadline_seconds: Number(event.target.value) })} /></label>
+      <label>Camera auto-dispatch severity<select value={opsPolicy.camera_auto_dispatch_min_severity} onChange={event => setOpsPolicy({ ...opsPolicy, camera_auto_dispatch_min_severity: event.target.value })}>{['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map(value => <option key={value}>{value}</option>)}</select></label>
+      <label>Required responder capabilities<input value={dispatchCapabilities} onChange={event => setDispatchCapabilities(event.target.value)} placeholder="first-aid, fire-response" /></label>
+      <label><input type="checkbox" checked={opsPolicy.camera_auto_dispatch_enabled} onChange={event => setOpsPolicy({ ...opsPolicy, camera_auto_dispatch_enabled: event.target.checked })} /> Enable camera auto-dispatch (requires property coordinates)</label>
+      <button disabled={policySaving}>{policySaving ? 'Saving…' : 'Save operations policy'}</button>
+    </form> : <p role="status">Loading operations policy…</p>}
+    {policyMessage && <p role="status">{policyMessage}</p>}
+    <p>Recipients use explicit channel prefixes: sms:, voice:, whatsapp:, email:, or emergency:. Live delivery requires configured providers.</p>
+  </section><section className="incident-panel" aria-label={t('Marshal fleet', language)}><h2>{t('Marshal fleet', language)}</h2>
     {fleetError && <p role="alert">{fleetError}</p>}{fleet === null && !fleetError && <p role="status">Loading property marshals…</p>}
     {fleet?.length === 0 && <p>No marshal memberships are active for this property.</p>}
     {fleet && <ul className="history-list">{fleet.map(item => <li key={item.marshal_profile_id}>

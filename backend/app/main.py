@@ -39,6 +39,8 @@ from app.services.expo_push import ExpoPushWorker
 from app.services.alert_routing import (
     AlertRoutingProvider,
     EmergencyWebhookProvider,
+    SMTPConfig,
+    SMTPIncidentEmailProvider,
     TwilioAlertProvider,
     TwilioConfig,
 )
@@ -54,6 +56,7 @@ from app.services.dispatch_workers import (
     ExternalAlertDispatcher,
     RecordingFakeProvider,
     TimeoutEscalator,
+    ResponseSLAMonitor,
 )
 from app.services.event_processor import EventProcessor
 from app.services.mqtt_inbox_service import MQTTInboxService
@@ -282,6 +285,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         async def run_dispatch_workers() -> None:
             timeout_worker = TimeoutEscalator(session_factory)
+            sla_monitor = ResponseSLAMonitor(session_factory)
             next_location_cleanup = datetime.now(timezone.utc)
             # Preserve delivery intents by default. Recording a drill is opt-in
             # and must never silently mark a real notification as delivered.
@@ -310,12 +314,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         settings.emergency_fire_webhook_url,
                         settings.emergency_ambulance_webhook_url,
                     )) else None,
+                    SMTPIncidentEmailProvider(SMTPConfig(
+                        settings.alert_smtp_host, settings.alert_smtp_port,
+                        settings.alert_smtp_username, settings.alert_smtp_password,
+                        settings.alert_smtp_from,
+                    )) if settings.alert_smtp_host else None,
                 )
                 external_worker = ExternalAlertDispatcher(session_factory, routing_provider)
 
             while True:
                 try:
                     await timeout_worker.run_once()
+                    await sla_monitor.run_once()
                     if notification_worker is not None:
                         await notification_worker.run_once()
                     if external_worker is not None:

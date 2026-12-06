@@ -176,6 +176,44 @@ class CaseService:
                 "active": sum(count for _, status, count in rows if status in {"OPEN", "ACKNOWLEDGED"}),
                 "by_source": {source: sum(count for kind, _, count in rows if kind == source) for source in ("camera", "reporter")}}
 
+    async def response_analytics(self, property_id: int):
+        """Property-scoped response rollups for the most recent 90 days."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=90)
+        rows = (await self.session.execute(select(SecurityEvent.created_at, IncidentStatusHistory.occurred_at)
+            .join(IncidentStatusHistory, IncidentStatusHistory.security_event_id == SecurityEvent.id)
+            .where(SecurityEvent.property_id == property_id, SecurityEvent.created_at >= cutoff,
+                   IncidentStatusHistory.new_status == "ACKNOWLEDGED"))).all()
+        def elapsed_seconds(start, end):
+            if start.tzinfo is None and end.tzinfo is not None:
+                start = start.replace(tzinfo=end.tzinfo)
+            elif end.tzinfo is None and start.tzinfo is not None:
+                end = end.replace(tzinfo=start.tzinfo)
+            return max(0.0, (end - start).total_seconds())
+
+        acknowledgement_seconds = sorted(elapsed_seconds(created, ack) for created, ack in rows)
+        reporter_rows = (await self.session.execute(select(ReporterIncident.created_at, ReporterIncidentTimeline.occurred_at)
+            .join(ReporterIncidentTimeline, ReporterIncidentTimeline.incident_id == ReporterIncident.id)
+            .where(ReporterIncident.property_id == property_id, ReporterIncident.created_at >= cutoff,
+                   ReporterIncidentTimeline.status == "ACKNOWLEDGED"))).all()
+        acknowledgement_seconds.extend(elapsed_seconds(created, ack) for created, ack in reporter_rows)
+        acknowledgement_seconds.sort()
+        assignment_rows = (await self.session.execute(select(Assignment.offered_at, Assignment.accepted_at)
+            .where(Assignment.property_id == property_id, Assignment.offered_at >= cutoff,
+                   Assignment.accepted_at.is_not(None)))).all()
+        acceptance_seconds = sorted(elapsed_seconds(offered, accepted)
+                                    for offered, accepted in assignment_rows if accepted is not None)
+        breach_count = await self.session.scalar(select(func.count()).select_from(NotificationOutbox).where(
+            NotificationOutbox.property_id == property_id, NotificationOutbox.kind == "RESPONSE_SLA_BREACHED",
+            NotificationOutbox.destination.like("property:%:dispatchers"), NotificationOutbox.created_at >= cutoff))
+
+        def rollup(values):
+            middle = (values[(len(values) - 1) // 2] + values[len(values) // 2]) / 2 if values else None
+            return {"count": len(values), "average_seconds": round(sum(values) / len(values), 1) if values else None,
+                    "median_seconds": round(middle, 1) if middle is not None else None}
+
+        return {"window_days": 90, "acknowledgement": rollup(acknowledgement_seconds),
+                "marshal_acceptance": rollup(acceptance_seconds), "sla_breaches": breach_count or 0}
+
     async def command(self, property_id: int, source: str, source_id: int, body: CaseCommand, actor: str):
         item = await self.get(property_id, source, source_id, lock=True)
         receipt = await self.session.scalar(select(AuditRecord).where(
