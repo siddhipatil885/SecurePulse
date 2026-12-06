@@ -9,6 +9,7 @@ import * as Location from 'expo-location';
 import * as ImagePicker from 'expo-image-picker';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
+import { isRunningInExpoGo } from 'expo';
 import { IncomingAlarm } from './IncomingAlarm';
 import { Onboarding } from './Onboarding';
 import { EvidencePhoto, type Evidence } from './EvidencePhoto';
@@ -321,7 +322,7 @@ function Marshal() {
 
   useEffect(() => {
     if (!session || !origin) return;
-    if (Constants.appOwnership === 'expo') {
+    if (isRunningInExpoGo() || Constants.appOwnership === 'expo' || Constants.executionEnvironment === 'storeClient') {
       setPushMessage('Remote assignment alerts need the SecurePulse development build; Expo Go cannot receive them.');
       return;
     }

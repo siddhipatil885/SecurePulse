@@ -286,6 +286,13 @@ export function registerPropertyCamera(propertyId: number, payload: CameraRegist
   });
 }
 
+export function setPropertyCameraEnabled(propertyId: number, cameraId: string, enabled: boolean): Promise<ApiCamera> {
+  return request<ApiCamera>(`/properties/${propertyId}/cameras/${encodeURIComponent(cameraId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ enabled }),
+  });
+}
+
 export function reconnectPropertyCamera(propertyId: number, cameraId: string): Promise<{
   camera_id: number;
   frigate_camera_name: string;

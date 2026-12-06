@@ -4,7 +4,7 @@ import logging
 import inspect
 import hashlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
 
 from sqlalchemy.exc import IntegrityError
@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.domain.events import DetectionEvent
 from app.domain.operator_guidance import operator_guidance
 from app.domain.security import SecurityContext, SecurityDecision
-from app.domain.weapon_detection import classify_weapon_label
+from app.domain.weapon_detection import WEAPON_EVENT_TYPES, classify_weapon_label
 from app.integrations.security_engine import SecurityEngine, SecurityEngineError
 from app.models.camera import Camera
 from app.models.security_event import SecurityEvent
@@ -191,6 +191,7 @@ class EventProcessor:
                         incident.incident_key = incident_key
                         await self.event_repository.create(incident)
                         await self._add_initial_incident_records(incident, detection, lifecycle, revision)
+                        await self._maybe_correlate_weapon_and_perimeter(incident)
                         if incident.severity in {"HIGH", "CRITICAL"}:
                             await self._add(Alert(camera_id=incident.camera_id,
                                 security_event_id=incident.id, severity=incident.severity,
@@ -217,7 +218,7 @@ class EventProcessor:
                 previous_status = existing.status
                 existing.object_type = detection.object_type
                 existing.confidence = (max(existing.confidence, detection.confidence)
-                                       if existing.event_type == "WEAPON_DETECTED"
+                                       if existing.event_type in WEAPON_EVENT_TYPES
                                        else detection.confidence)
                 existing.event_metadata = compact_metadata({
                     **(existing.event_metadata or {}),
@@ -228,7 +229,7 @@ class EventProcessor:
                 # A source track ending is not an operator resolution of a firearm alert.
                 if lifecycle == "end":
                     if (existing.status in {"OPEN", "UNCLASSIFIED"}
-                            and existing.event_type != "WEAPON_DETECTED"):
+                            and existing.event_type not in WEAPON_EVENT_TYPES):
                         existing.status = "CLOSED"
                     end_time = self._parse_event_timestamp(
                         detection.metadata.get("end_time")
@@ -299,6 +300,7 @@ class EventProcessor:
             receipt.security_event = event
             await self.event_repository.create_receipt(receipt)
             await self._add_initial_incident_records(event, detection, lifecycle, revision)
+            await self._maybe_correlate_weapon_and_perimeter(event)
             await self._persist_available_evidence(event, detection, track)
             if decision is not None and self._needs_entry_snapshot(decision):
                 await self._persist_incident_frame(event, detection, camera, reason="perimeter_incident_opened")
@@ -459,6 +461,67 @@ class EventProcessor:
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._queue_external_alerts(event)
             await self._auto_dispatch_perimeter(event)
+
+    async def _maybe_correlate_weapon_and_perimeter(self, event: SecurityEvent) -> None:
+        """Correlate weapon and perimeter events on the same camera within 30 seconds."""
+        if self.session is None or not hasattr(self.session, "scalars"):
+            return
+        weapon_types = {"WEAPON_DETECTED", "PISTOL_DETECTED", "KNIFE_DETECTED"}
+        perimeter_types = {"ZONE_ENTRY", "REPEATED_APPROACH", "LOITERING"}
+        if event.event_type in weapon_types:
+            target_types = perimeter_types
+        elif event.event_type in perimeter_types:
+            target_types = weapon_types
+        else:
+            return
+        window_start = event.timestamp - timedelta(seconds=30)
+        try:
+            recent_matches = list(await self.session.scalars(
+                select(SecurityEvent)
+                .where(
+                    SecurityEvent.camera_id == event.camera_id,
+                    SecurityEvent.timestamp >= window_start,
+                    SecurityEvent.event_type.in_(target_types | {"CORRELATED_SECURITY_INCIDENT"}),
+                )
+                .order_by(SecurityEvent.timestamp.desc())
+            ))
+        except Exception:
+            return
+        if any(getattr(row, "event_type", None) == "CORRELATED_SECURITY_INCIDENT" for row in recent_matches):
+            return
+        counterpart = next((row for row in recent_matches if getattr(row, "id", None) != event.id), None)
+        if counterpart is None:
+            return
+        weapon_ev = event if event.event_type in weapon_types else counterpart
+        perim_ev = counterpart if event.event_type in weapon_types else event
+        correlated = SecurityEvent(
+            camera_id=event.camera_id,
+            property_id=event.property_id,
+            event_type="CORRELATED_SECURITY_INCIDENT",
+            object_type=weapon_ev.object_type,
+            confidence=weapon_ev.confidence,
+            timestamp=event.timestamp,
+            severity="CRITICAL",
+            status="OPEN",
+            score=max(90, event.score, counterpart.score),
+            zone=perim_ev.zone,
+            reason="Weapon detected in proximity to restricted perimeter event; immediate operator review required.",
+            event_metadata=compact_metadata({
+                "correlated_event_ids": [perim_ev.id, weapon_ev.id],
+                "weapon_label": weapon_ev.object_type,
+                "weapon_confidence": weapon_ev.confidence,
+                "zone": perim_ev.zone,
+                "source_model": (weapon_ev.event_metadata or {}).get("source_model", "weapon_detector"),
+                "requires_human_review": True,
+            }),
+        )
+        await self._add(correlated)
+        await self._add(Alert(
+            camera_id=event.camera_id,
+            security_event_id=correlated.id,
+            severity="CRITICAL",
+            status="ACTIVE",
+        ))
 
     async def _auto_dispatch_perimeter(self, event: SecurityEvent) -> None:
         """Apply camera dispatch policy and create at most one offer per incident."""
@@ -633,17 +696,21 @@ class EventProcessor:
 
     @staticmethod
     def _validate_detection(detection: DetectionEvent) -> None:
-        if detection.source != "frigate":
-            raise EventProcessingError("Only Frigate detections are supported")
+        if detection.source not in {"frigate", "weapon_detector"}:
+            raise EventProcessingError("Only Frigate and weapon_detector detections are supported")
         if not detection.camera.strip() or not detection.object_type.strip():
             raise EventProcessingError("Detection camera and object type are required")
 
     def _get_weapon_decision(self, detection: DetectionEvent) -> SecurityDecision | None:
+        metadata = getattr(detection, "metadata", None) or {}
+        source = getattr(detection, "source", "frigate")
+        source_model = str(metadata.get("source_model") or source)
         return classify_weapon_label(
             detection.object_type, detection.confidence,
             enabled=self.weapon_detection_enabled,
             labels=self.weapon_detection_labels,
             minimum_confidence=self.weapon_detection_min_confidence,
+            source_model=source_model,
         )
 
     async def _get_security_decision(

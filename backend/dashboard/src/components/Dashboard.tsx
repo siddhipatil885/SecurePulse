@@ -12,7 +12,7 @@ import CameraOnboardingWizard from './CameraOnboardingWizard';
 import MqttInboxPanel from './MqttInboxPanel';
 import IncidentReplay from './IncidentReplay';
 import PerimeterPolicyEditor from './PerimeterPolicyEditor';
-import { dashboardBase, fetchDashboardData, mapTrack } from '../api';
+import { dashboardBase, fetchDashboardData, mapTrack, setPropertyCameraEnabled } from '../api';
 import type { DashboardData, PropertyAccess } from '../api';
 import type { Camera, PersonTrack, SecurityAlert, SecurityEvent, SystemStatus } from '../types';
 import './Dashboard.css';
@@ -32,10 +32,32 @@ const Dashboard: React.FC<{ property: PropertyAccess; renderHeader: (online: boo
   const [streamConnected, setStreamConnected] = useState(false);
   const [overview, setOverview] = useState<DashboardData['overview']>({ total_incidents: 0, active_incidents: 0, critical_incidents: 0 });
   const [revision, setRevision] = useState(0);
+  const [incidentsPaused, setIncidentsPaused] = useState(false);
+  const [pausedRevision, setPausedRevision] = useState(0);
   const [{ view, selected }, setDestination] = useState(() => readWorkspace(property.id, property.role));
   const [showOnboarding, setShowOnboarding] = useState(false);
   
   const [primaryCameraId, setPrimaryCameraId] = useState<string | null>(null);
+
+  async function handleToggleCamera(cameraId: string, enabled: boolean) {
+    try {
+      await setPropertyCameraEnabled(property.id, cameraId, enabled);
+      setRevision(value => value + 1);
+    } catch (toggleError) {
+      setError(toggleError instanceof Error ? toggleError.message : 'Unable to update camera status');
+    }
+  }
+
+  function handleToggleIncidentsPause() {
+    setIncidentsPaused((paused) => {
+      if (!paused) {
+        setPausedRevision(revision);
+        return true;
+      }
+      setRevision(value => value + 1);
+      return false;
+    });
+  }
 
   function setView(next: WorkspaceView, incident: WorkspaceCase | null = null) {
     writeWorkspace(property.id, next, incident);
@@ -203,9 +225,25 @@ const Dashboard: React.FC<{ property: PropertyAccess; renderHeader: (online: boo
             onClose={() => setShowOnboarding(false)}
           />
         )}
-        {view === 'incidents' && (property.role === 'reporter'
-          ? <IncidentWorkspace property={property} selected={selected ? String(selected.source_id) : null} onSelect={id => id ? openCameraIncident(id) : setView('incidents')} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />
-          : <OperatorWorkspace propertyId={property.id} selected={selected} onSelect={incident => setView('incidents', incident)} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />)}
+        {view === 'incidents' && <>
+          <section className="incident-panel" aria-label="Incident feed controls" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+            <button type="button" aria-pressed={incidentsPaused} onClick={handleToggleIncidentsPause}>
+              {incidentsPaused ? 'Resume incidents feed' : 'Pause incidents feed'}
+            </button>
+            {property.role !== 'reporter' && primaryCamera && (
+              <button
+                type="button"
+                onClick={() => void handleToggleCamera(primaryCamera.id, primaryCamera.status !== 'enabled')}
+              >
+                {primaryCamera.status === 'enabled' ? `Shut ${primaryCamera.name} off` : `Turn ${primaryCamera.name} on`}
+              </button>
+            )}
+            {incidentsPaused && <span role="status">Incidents feed paused; live updates will resume when unpaused.</span>}
+          </section>
+          {property.role === 'reporter'
+            ? <IncidentWorkspace property={property} selected={selected ? String(selected.source_id) : null} onSelect={id => id ? openCameraIncident(id) : setView('incidents')} refreshVersion={incidentsPaused ? pausedRevision : revision} onChanged={() => setRevision(value => value + 1)} />
+            : <OperatorWorkspace propertyId={property.id} selected={selected} onSelect={incident => setView('incidents', incident)} refreshVersion={incidentsPaused ? pausedRevision : revision} onChanged={() => setRevision(value => value + 1)} />}
+        </>}
         {view === 'mqtt' && property.role === 'owner' && (
           <MqttInboxPanel key={`mqtt:${property.id}`} propertyId={property.id} />
         )}
@@ -247,6 +285,8 @@ const Dashboard: React.FC<{ property: PropertyAccess; renderHeader: (online: boo
             secondaryCameras={secondaryCameras} 
             onSelectCamera={handleSelectCamera}
             tracksByCamera={tracksByCamera}
+            canManageCamera={property.role !== 'reporter'}
+            onToggleCamera={handleToggleCamera}
           />
         </div>
         

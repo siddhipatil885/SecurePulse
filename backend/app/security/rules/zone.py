@@ -39,6 +39,7 @@ class ZoneEntryRule(SecurityRule):
 
         now = context.current_time or detection.timestamp
         ground = detection.bbox.bottom_center()
+        center = detection.bbox.center()
         for zone in context.zones:
             if detection.confidence < zone.minimum_confidence:
                 # Low-confidence geometry is unknown; it must not mark a
@@ -58,7 +59,7 @@ class ZoneEntryRule(SecurityRule):
                            for point in zone.polygon]
 
             key: _ZoneStateKey = (detection.camera_id, detection.object_id, zone.id)
-            inside = is_point_inside_polygon(ground, polygon)
+            inside = is_point_inside_polygon(ground, polygon) or is_point_inside_polygon(center, polygon)
             state = self._zone_state.get(key)
 
             if state is not None and now < state.last_seen_at:
