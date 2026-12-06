@@ -39,6 +39,7 @@ class EventType(str, Enum):
     LOITERING = "LOITERING"
     MULTIPLE_PERSONS = "MULTIPLE_PERSONS"
     LINE_CROSSING = "LINE_CROSSING"
+    REPEATED_APPROACH = "REPEATED_APPROACH"
 
 
 class Severity(str, Enum):
@@ -140,8 +141,12 @@ class Zone(BaseModel):
     polygon: list[Point] = Field(min_length=3)
     enabled: bool = True
     severity: Severity = Severity.MEDIUM
+    sensitivity: int = Field(default=3, ge=1, le=5)
+    high_security: bool = False
     minimum_confidence: float = Field(default=0.5, ge=0.0, le=1.0)
     minimum_dwell_seconds: float = Field(default=0.0, ge=0.0)
+    repeated_approach_threshold: int = Field(default=3, ge=2, le=20)
+    repeated_approach_window_seconds: float = Field(default=600.0, ge=30.0, le=3600.0)
     restricted_hours: list["OperatingWindow"] = Field(default_factory=list)
     timezone: str = "UTC"
     frame_width: int | None = Field(default=None, gt=0)

@@ -13,6 +13,8 @@ from sqlalchemy import delete
 
 from app.api.sos import router as sos_router
 from app.api.cameras import router as cameras_router
+from app.api.perimeter import router as perimeter_router
+from app.api.perimeter_dashboard import router as perimeter_dashboard_router
 from app.api.dispatch import router as dispatch_router
 from app.api.marshal import router as marshal_router
 from app.api.marshal_onboarding import router as marshal_onboarding_router
@@ -134,6 +136,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         ),
                         alert_routing_destinations=settings.parsed_alert_routing_destinations,
                         property_alert_destinations=settings.property_alert_destinations,
+                        auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
                     )
                     result = await processor.process(detection)
                     logger.info(
@@ -241,6 +244,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 ),
                 alert_routing_destinations=settings.parsed_alert_routing_destinations,
                 property_alert_destinations=settings.property_alert_destinations,
+                auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
             )
 
         inbox_service.set_processor_builder(processor_builder)
@@ -415,6 +419,8 @@ def create_app() -> FastAPI:
     app.include_router(sos_router, prefix="/api/v1")
     app.include_router(health_router)
     app.include_router(cameras_router, prefix="/api/v1")
+    app.include_router(perimeter_router, prefix="/api/v1")
+    app.include_router(perimeter_dashboard_router, prefix="/api/v1")
     app.include_router(events_router, prefix="/api/v1")
     app.include_router(frigate_router, prefix="/api/v1")
     app.include_router(realtime_router, prefix="/api/v1")

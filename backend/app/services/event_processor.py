@@ -77,6 +77,7 @@ class EventProcessor:
         security_engine_supports_tracking: bool = False,
         alert_routing_destinations: tuple[str, ...] = (),
         property_alert_destinations: dict[int, tuple[str, ...]] | None = None,
+        auto_dispatch_perimeter_incidents: bool = False,
     ) -> None:
         self.session = session
         self.camera_repository = camera_repository
@@ -89,6 +90,7 @@ class EventProcessor:
         self.security_engine_supports_tracking = security_engine_supports_tracking
         self.alert_routing_destinations = alert_routing_destinations
         self.property_alert_destinations = property_alert_destinations
+        self.auto_dispatch_perimeter_incidents = auto_dispatch_perimeter_incidents
 
     async def process(self, detection: DetectionEvent) -> EventProcessResult:
         """Process one detection with an idempotent database transaction."""
@@ -186,6 +188,7 @@ class EventProcessor:
                         escalated = await self._apply_correlated_decision(
                             incident, detection, decision, track
                         )
+                        await self._auto_dispatch_perimeter(incident)
                     receipt.security_event = incident
                     await self.event_repository.create_receipt(receipt)
                     await self._persist_available_evidence(incident, detection, track)
@@ -393,6 +396,36 @@ class EventProcessor:
             )
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._queue_external_alerts(event)
+                await self._auto_dispatch_perimeter(event)
+
+    async def _auto_dispatch_perimeter(self, event: SecurityEvent) -> None:
+        """Offer urgent perimeter incidents to one eligible marshal when opted in."""
+        if not self.auto_dispatch_perimeter_incidents:
+            return
+        if event.severity not in {"HIGH", "CRITICAL"}:
+            return
+        if event.event_type not in {"ZONE_ENTRY", "LOITERING", "REPEATED_APPROACH", "MULTIPLE_PERSONS"}:
+            return
+        from app.services.dispatch_service import DispatchService
+
+        request_key = hashlib.sha256((event.incident_key or f"perimeter:{event.id}").encode()).hexdigest()[:40]
+        try:
+            async with self.session.begin_nested():
+                await DispatchService(self.session).dispatch_next(
+                    incident_id=event.id,
+                    property_id=event.property_id,
+                    expires_in_seconds=300,
+                    actor_subject="system:perimeter_dispatch",
+                    correlation_id=f"perimeter-dispatch:{request_key}",
+                    request_key=request_key,
+                )
+        except Exception:
+            # A detection remains a valid incident if dispatch is unavailable;
+            # leave it for the existing operator workflow and let ingestion
+            # retry on a later event update.
+            logger.exception("Automatic perimeter dispatch failed", extra={
+                "security_event_id": event.id, "property_id": event.property_id,
+            })
 
     async def _queue_external_alerts(self, event):
         incident_key = event.incident_key or str(event.id)
@@ -536,7 +569,14 @@ class EventProcessor:
                         if self.person_tracker else None
                     ),
                 )
-            return await self.security_engine.evaluate(SecurityContext(**context))
+            security_context = SecurityContext(**context)
+            from app.integrations.local_security_engine import LocalSecurityEngine
+            if isinstance(self.security_engine, LocalSecurityEngine):
+                zones = await self.camera_repository.get_active_perimeter_zones(camera.id)
+                active_tracks = (self.person_tracker.tracks_for_camera(str(camera.id), include_lost=False)
+                                 if self.person_tracker is not None else [])
+                return await self.security_engine.evaluate_with_zones(security_context, zones, active_tracks)
+            return await self.security_engine.evaluate(security_context)
         except SecurityEngineError as error:
             logger.error(
                 "Security engine failure",

@@ -69,6 +69,7 @@ def test_default_delivery_stays_disabled_and_identity_files_have_private_persist
     backend = config['services']['backend']
     settings = settings_from_environment(backend['environment'])
     assert settings.dispatch_notification_provider == 'disabled'
+    assert settings.auto_dispatch_perimeter_incidents is False
     assert not settings.marshal_identity_key and not settings.marshal_identity_insecure_test_mode
     mount = next(v for v in backend['volumes'] if v['source'] == 'marshal_identities')
     assert mount['type'] == 'volume' and not mount.get('read_only', False)
@@ -182,3 +183,9 @@ def test_property_alert_routing_survives_compose_json_configuration(compose_comm
     settings = settings_from_environment(environment)
     # None permits the global fallback; an empty mapping explicitly disables it.
     assert settings.property_alert_destinations == expected
+
+
+@pytest.mark.parametrize(('configured', 'expected'), [('false', False), ('true', True)])
+def test_perimeter_dispatch_opt_in_reaches_container_settings(compose_command, configured, expected):
+    environment = render(compose_command, {'AUTO_DISPATCH_PERIMETER_INCIDENTS': configured})['services']['backend']['environment']
+    assert settings_from_environment(environment).auto_dispatch_perimeter_incidents is expected
