@@ -31,9 +31,13 @@ jobs:
           DASHBOARD_TEST_PYTHON: python
   mobile:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [reporter-app, marshal-app]
     defaults:
       run:
-        working-directory: mobile/reporter-app
+        working-directory: mobile/${{ matrix.app }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,12 +46,14 @@ jobs:
         with:
           node-version: "22.18.0"
           cache: npm
-          cache-dependency-path: mobile/reporter-app/package-lock.json
+          cache-dependency-path: mobile/${{ matrix.app }}/package-lock.json
       - uses: actions/setup-python@v5
+        if: matrix.app == 'reporter-app'
         with:
           python-version: "3.12"
       - run: npm ci
       - run: python -m pip install -r ../../backend/requirements-test.txt
+        if: matrix.app == 'reporter-app'
       - run: npm run typecheck
       - run: npm test
         env:
