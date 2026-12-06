@@ -127,7 +127,7 @@ export function LanguagePicker({ onChange }: { onChange?: (language: Language) =
   }
   return <div className="language-picker">
     <label>
-      {t('Language', selected)}
+      <span className="language-label">{t('Language', selected)}</span>
       <select value={selected} onChange={event => void selectLanguage(event.target.value as Language)}>
         <option value="en" lang="en">English</option>
         <option value="hi" lang="hi">हिन्दी</option>

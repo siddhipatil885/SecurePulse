@@ -1,82 +1,165 @@
-.header {
-  display: flex;
-  justify-content: space-between;
+﻿.dashboard-header {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "brand property status controls";
   align-items: center;
-  padding: 0 24px;
-  min-height: 60px;
-  flex-shrink: 0;
-  padding-top: 10px;
-  padding-bottom: 10px;
-  background-color: var(--bg-panel);
-  border-bottom: 1px solid var(--border-subtle);
+  column-gap: clamp(12px, 2vw, 28px);
+  min-height: 68px;
+  padding: 10px clamp(16px, 2.5vw, 36px);
+  background: var(--navy);
+  color: #fff;
+  border-bottom: 1px solid #2b4662;
 }
 
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 32px;
-}
-
-.header-logo {
-  font-size: 1.1rem;
-  font-weight: 700;
-  letter-spacing: 0.5px;
-  color: var(--text-main);
-  text-transform: uppercase;
-}
-
-.header-nav {
-  display: flex;
-  gap: 24px;
-}
-
-.nav-item {
-  font-size: 0.9rem;
-  color: var(--text-muted);
-  font-weight: 500;
-  transition: color 0.2s ease;
-}
-
-.nav-item:hover, .nav-item.active {
-  color: var(--text-main);
-}
-
-.header-right {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-}
-
-.status-indicator {
+.header-brand {
+  grid-area: brand;
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.85rem;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.brand-symbol {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid #42627b;
+  border-radius: 9px;
+  background: #1b3b56;
+  color: #a8dfd6;
+}
+
+.header-property {
+  grid-area: property;
+  min-width: 0;
+  padding-inline-start: clamp(12px, 2vw, 28px);
+  border-inline-start: 1px solid #42627b;
+}
+
+.header-property h1 {
+  color: #fff;
+  font-size: 16px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.header-property p {
+  margin-top: 2px;
+  color: #bdcee1;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.header-controls {
+  grid-area: controls;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dashboard-header .language-picker {
+  position: relative;
+}
+
+.dashboard-header .language-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.dashboard-header .language-picker select,
+.dashboard-header .account-menu-trigger {
+  border-color: #42627b;
+  background: #1b3b56;
+  color: #f0f5fb;
+  color-scheme: dark;
+}
+
+.dashboard-header .account-menu-trigger:hover,
+.dashboard-header .account-menu-trigger[aria-expanded="true"] {
+  border-color: #86cfc1;
+  background: #294f69;
+}
+
+.dashboard-header .language-picker select:focus-visible,
+.dashboard-header .account-menu-trigger:focus-visible {
+  outline-color: #a8dfd6;
+}
+
+.dashboard-header .language-picker select {
+  min-width: 94px;
+  padding-inline: 8px;
+}
+
+.dashboard-header .language-picker [role="alert"] {
+  position: absolute;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  z-index: 1;
+  width: min(240px, 68vw);
+  padding: 10px 12px;
+  border: 1px solid #f2c4c9;
+  border-radius: 8px;
+  background: #fff0f2;
+}
+
+.status-indicator {
+  grid-area: status;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border: 1px solid #54c7a466;
+  border-radius: 999px;
+  background: #0e715633;
+  color: #c4f1e2;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text-muted);
 }
 
 .status-dot {
-  width: 8px;
-  height: 8px;
+  flex: 0 0 7px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background-color: var(--text-muted);
+  background: var(--text-muted);
 }
 
 .status-online .status-dot {
-  background-color: var(--status-green);
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.4);
+  background: #59d7a8;
+  box-shadow: 0 0 0 3px #59d7a81f;
 }
 
-.user-avatar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  background-color: var(--border-subtle);
-  border-radius: 4px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--text-main);
+.status-offline {
+  border-color: #e6b95855;
+  background: #805d1f33;
+  color: #ffe2a1;
+}
+
+.status-offline .status-dot { background: #f5be53; }
+
+@media (max-width: 660px) {
+  .dashboard-header {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "brand controls"
+      "property status";
+    gap: 8px 10px;
+    padding-block: 8px;
+  }
+
+  .header-property { padding-inline-start: 0; border-inline-start: 0; }
+  .header-property h1 { font-size: 14px; }
+  .status-indicator { max-width: min(155px, 41vw); font-size: 11px; line-height: 1.25; }
 }

@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { LayoutDashboard, ClipboardList, Camera as CameraIcon, ShieldCheck } from 'lucide-react';
-import Header from './Header';
 import SOSPanel from './SOSPanel';
 import CameraMonitor from './CameraMonitor';
 import SecuritySummary from './SecuritySummary';
@@ -22,7 +21,7 @@ import { linkedProperty, readWorkspace, writeWorkspace } from '../workspaceLocat
 import type { WorkspaceCase, WorkspaceView } from '../workspaceLocation';
 
 /** Keep the selected property's monitoring and incident views current via scoped updates. */
-const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
+const Dashboard: React.FC<{ property: PropertyAccess; renderHeader: (online: boolean) => React.ReactNode }> = ({ property, renderHeader }) => {
   const [language] = useLanguage();
   const [cameras, setCameras] = useState<Camera[]>([]);
   const [alerts, setAlerts] = useState<SecurityAlert[]>([]);
@@ -159,10 +158,10 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
     setPrimaryCameraId(cameraId);
   };
 
-  return (
+  return <>
+    <a className="skip-link" href="#workspace-content">Skip to workspace</a>
+    {renderHeader(systemStatus.online)}
     <div className="dashboard-container">
-      <a className="skip-link" href="#workspace-content">Skip to workspace</a>
-      <Header status={systemStatus} />
       <aside className="workspace-rail"><span className="rail-label">WORKSPACE</span>
         <nav aria-label="Workspace navigation">
           <button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}><LayoutDashboard size={20} aria-hidden="true" />Overview</button>
@@ -261,7 +260,7 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         </>}
       </main>
     </div>
-  );
+  </>;
 };
 
 export default Dashboard;

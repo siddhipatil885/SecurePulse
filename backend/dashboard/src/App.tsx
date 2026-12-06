@@ -2,6 +2,7 @@ import Dashboard from './components/Dashboard'
 import { useEffect, useState } from 'react'
 import { AccountFlow, PropertyForm } from './components/AccountFlow'
 import { AccountMenu } from './components/AccountMenu'
+import Header from './components/Header'
 import { ApiError, request, resetSessionRequests } from './api'
 import type { Profile } from './api'
 import './account.css'
@@ -87,8 +88,9 @@ function App() {
   if (checkingAccess) return <main className="account-page" role="status">Verifying property access…</main>;
   if (!profile) return <><AccountFlow onSignedIn={user => { resetSessionRequests(); setProfile(user); setSelected(savedProperty(user)); setNotice(''); setError(''); if (hasStoredLanguage()) void request('/auth/language', { method: 'PUT', body: JSON.stringify({ language: getLanguage() }) }); }} registrationEnabled={config.registration_enabled} authEnabled={config.auth_enabled} notice={notice || error} />
     {error && <button className="retry-server" onClick={() => window.location.reload()}>Retry connection</button>}</>;
-  return <>
-    <header className="account-toolbar">
+  const renderHeader = (online?: boolean) => <>
+    <Header property={property} online={online}>
+      <LanguagePicker onChange={language => request('/auth/language', { method: 'PUT', body: JSON.stringify({ language }) }).then(() => undefined)} />
       <AccountMenu profile={profile} property={property} loggingOut={loggingOut}
         onSelectProperty={id => {
           writeWorkspace(id);
@@ -101,15 +103,17 @@ function App() {
         onAddProperty={() => { setAdding(true); setEditing(false); }}
         onEditProperty={() => { setEditing(true); setAdding(false); }}
         onLogout={() => void logout()} />
-      <LanguagePicker onChange={language => request('/auth/language', { method: 'PUT', body: JSON.stringify({ language }) }).then(() => undefined)} />
-    </header>
+    </Header>
     {error && <p role="alert" className="global-error">{error}</p>}
-    {notice && <p role="status" className="property-context">{notice}</p>}
-    {adding || editing || !property
-      ? <main className="account-page"><PropertyForm key={adding ? 'new' : property?.id ?? 'first'} property={adding ? undefined : property} onCancel={(adding || editing) && property ? () => { setAdding(false); setEditing(false); } : undefined}
-        onSaved={user => { if (adding || !property) { const id = user.properties.at(-1)?.id ?? null; if (id !== null) writeWorkspace(id); setSelected(id); saveProperty(user, id); } setProfile(user); setAdding(false); setEditing(false); }} /></main>
-      : <><div className="property-context"><h1>{property.name}</h1><p>{property.address || 'Address not provided'} · {property.role}</p></div>
-        <Dashboard key={`${profile.id}:${property.id}`} property={property} /></>}
+    {notice && <p role="status" className="account-notice">{notice}</p>}
+  </>;
+  if (!adding && !editing && property) {
+    return <Dashboard key={`${profile.id}:${property.id}`} property={property} renderHeader={renderHeader} />;
+  }
+  return <>
+    {renderHeader()}
+    <main className="account-page"><PropertyForm key={adding ? 'new' : property?.id ?? 'first'} property={adding ? undefined : property} onCancel={(adding || editing) && property ? () => { setAdding(false); setEditing(false); } : undefined}
+      onSaved={user => { if (adding || !property) { const id = user.properties.at(-1)?.id ?? null; if (id !== null) writeWorkspace(id); setSelected(id); saveProperty(user, id); } setProfile(user); setAdding(false); setEditing(false); }} /></main>
   </>;
 }
 

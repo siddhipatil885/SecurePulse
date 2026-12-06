@@ -1,30 +1,36 @@
-import React from 'react';
-import { ShieldCheck, Radio } from 'lucide-react';
-import type { SystemStatus } from '../types';
+import type { ReactNode } from 'react';
+import { ShieldCheck } from 'lucide-react';
+import type { PropertyAccess } from '../api';
 import './Header.css';
 import { t, useLanguage } from '../i18n';
 
 interface HeaderProps {
-  status: SystemStatus;
+  property?: PropertyAccess;
+  online?: boolean;
+  children: ReactNode;
 }
 
-const Header: React.FC<HeaderProps> = ({ status }) => {
+export default function Header({ property, online, children }: HeaderProps) {
   const [language] = useLanguage();
   return (
-    <header className="header">
-      <div className="header-left">
-        <div className="brand-symbol"><ShieldCheck size={25} aria-hidden="true" /></div>
-        <div><p className="header-eyebrow">SECUREPULSE</p><h1 className="header-logo">Command center</h1></div>
+    <header className="dashboard-header">
+      <div className="header-brand">
+        <span className="brand-symbol"><ShieldCheck size={21} aria-hidden="true" /></span>
+        <span>SecurePulse</span>
       </div>
-      
-      <div className="header-right">
-        <div className={`status-indicator ${status.online ? 'status-online' : 'status-offline'}`}>
-          <Radio size={16} aria-hidden="true" /><span className="status-dot"></span>
-          {t(status.online ? 'Live updates connected' : 'Live updates disconnected', language)}
+      {property && (
+        <div className="header-property">
+          <h1>{property.name}</h1>
+          <p>{property.address || t('Address not provided', language)} · {t(property.role, language)}</p>
         </div>
-      </div>
+      )}
+      {online !== undefined && (
+        <div className={`status-indicator ${online ? 'status-online' : 'status-offline'}`}>
+          <span className="status-dot" aria-hidden="true" />
+          {t(online ? 'Live updates connected' : 'Live updates disconnected', language)}
+        </div>
+      )}
+      <div className="header-controls">{children}</div>
     </header>
   );
-};
-
-export default Header;
+}

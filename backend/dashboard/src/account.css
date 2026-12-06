@@ -17,9 +17,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .field-hint, .account-email { color: #83a8b1; font-size: .85rem; }
 [role="alert"] { color: #ffb4b4; }
 .account-email { display: block; }
-.property-context, .global-error { padding: 16px 24px 0; }
-.property-context h1 { font-size: 1.3rem; }
-.property-context p { font-size: .85rem; }
+.account-notice, .global-error { padding: 12px 24px; }
+.account-notice { background: var(--bg-panel); border-bottom: 1px solid var(--border-subtle); }
 .retry-server { display: block; margin: 0 auto 24px; }
 .workspace-tabs { display: flex; gap: 12px; margin-bottom: 20px; }
 .workspace-tabs [aria-pressed="true"] { background: #245e6a; }
