@@ -10,6 +10,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from app.api import sos, account_recovery, dashboard, dispatch, evidence, marshal, operator_cases, reporter, reporter_live
+from app.api import perimeter_dashboard
 from app.core import auth, reporter_auth
 from app.core.config import Settings
 from app.core.dependencies import get_session
@@ -84,6 +85,7 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 app.include_router(sos.router, prefix="/api/v1")
 app.include_router(dashboard.router, prefix="/api/v1")
+app.include_router(perimeter_dashboard.router, prefix="/api/v1")
 app.include_router(operator_cases.router, prefix="/api/v1")
 app.include_router(reporter.router, prefix="/api/v1")
 app.include_router(dispatch.router, prefix="/api/v1")

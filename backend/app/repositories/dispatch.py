@@ -146,6 +146,7 @@ class DispatchRepository:
         destination: tuple[float, float] | None = None,
         required_capabilities: set[str] | None = None,
         priority: str = "NORMAL",
+        require_fresh_location: bool = False,
     ) -> list[MarshalProfile]:
         now = datetime.now(timezone.utc)
 
@@ -197,6 +198,13 @@ class DispatchRepository:
 
         if get_settings().marshal_onboarding_required:
             statement = statement.where(MarshalProfile.verification_status == 'APPROVED')
+
+        if require_fresh_location:
+            statement = statement.where(
+                MarshalAvailability.latitude.is_not(None), MarshalAvailability.longitude.is_not(None),
+                MarshalAvailability.location_accuracy_m <= 100,
+                MarshalAvailability.location_updated_at >= now - timedelta(minutes=2),
+            )
 
         if excluded_profile_ids:
             statement = statement.where(

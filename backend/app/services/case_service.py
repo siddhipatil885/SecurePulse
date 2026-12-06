@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import Integer, String, case, cast, func, literal, null, or_, select, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import ApplicationError
 from app.domain.operator_guidance import operator_guidance
 from app.models import (Assignment, AssignmentEvent, AuditRecord, Camera, Evidence, MarshalEvidence, MarshalLocationHistory,
@@ -118,12 +119,38 @@ class CaseService:
         actions = [name for name, (allowed, _) in TRANSITIONS.items() if summary.status in allowed]
         if active is not None:
             actions = [name for name in actions if name not in {"resolve", "dismiss"}]
+
+        acknowledgement_due_at = acknowledged_at = None
+        timeout = get_settings().case_ack_timeout_seconds
+        if timeout:
+            started_at = summary.occurred_at
+            if started_at.tzinfo is None:
+                started_at = started_at.replace(tzinfo=timezone.utc)
+            acknowledgement_due_at = started_at + timedelta(seconds=timeout)
+            if source == "camera":
+                acknowledgement = select(func.min(IncidentStatusHistory.occurred_at)).where(
+                    IncidentStatusHistory.security_event_id == source_id,
+                    IncidentStatusHistory.new_status == "ACKNOWLEDGED",
+                )
+            else:
+                acknowledgement = select(func.min(ReporterIncidentTimeline.occurred_at)).where(
+                    ReporterIncidentTimeline.incident_id == source_id,
+                    ReporterIncidentTimeline.status == "ACKNOWLEDGED",
+                )
+            acknowledged_at = await self.session.scalar(acknowledgement)
+            if acknowledged_at and acknowledged_at.tzinfo is None:
+                acknowledged_at = acknowledged_at.replace(tzinfo=timezone.utc)
+
         return CaseDetail(**summary.model_dump(), location=location,
             property_name=shop.name if shop else None, property_address=shop.address if shop else None,
             reporter_name=reporter_name, reporter_email=reporter_email,
             confidence=item.confidence if source == "camera" else None,
             zone=item.zone if source == "camera" else None, allowed_actions=actions,
-            dispatch_allowed=summary.status in {"OPEN", "ACKNOWLEDGED"} and active is None)
+            dispatch_allowed=active is None and (
+                summary.status in {"OPEN", "ACKNOWLEDGED"}
+                or (source == "camera" and summary.status in {"ESCALATED", "DISPATCHING"})
+            ),
+            acknowledgement_due_at=acknowledgement_due_at, acknowledged_at=acknowledged_at)
 
     @staticmethod
     def feed(property_id):

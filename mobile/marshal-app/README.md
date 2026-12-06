@@ -73,11 +73,18 @@ territories require a future data-model change.
 
 ## Working flow
 
-Sign in → complete approved onboarding → go on duty → review assignment →
-accept or decline → open directions → start journey → confirm arrival → begin
-investigation → attach field evidence and submit a summary → supervisor review →
-closed or returned for more investigation. History contains completed, declined,
-expired and cancelled assignments. Pull to refresh is available on each tab/detail.
+1. Sign in with the account provided by your dispatcher. In **Jobs**, choose
+   **Open verification** to submit personal details, an ID and portrait, and an
+   emergency contact. Use **Check verification status** while awaiting approval.
+   You can also reach this screen under **Coverage → Personal details and verification**.
+2. Go **On duty** and allow location access. Open an assignment from **Jobs**
+   or its notification, then accept or decline it before the offer expires.
+3. Open directions, start the journey, confirm arrival, and begin the
+   investigation. Add notes and evidence, then submit the **Investigation summary**
+   for supervisor review. The supervisor can close the incident or return it
+   for more investigation.
+4. Open **History** for completed, declined, expired, and cancelled responses.
+   Pull to refresh any tab or assignment detail.
 
 The backend verifies active marshal membership and profile for every marshal
 workspace request. Only personally assigned incidents are returned. Progress

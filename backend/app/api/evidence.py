@@ -17,9 +17,10 @@ from app.core.auth import Principal, require_scope
 from app.core.config import get_settings
 from app.core.dependencies import get_session
 from app.core.exceptions import ApplicationError
-from app.models import Evidence, SecurityEvent
+from app.models import Camera, Evidence, SecurityEvent
 from app.models.operations import AuditRecord
 from app.services.reporter_media import event_media
+from app.services.snapshot_selection import FRIGATE_IDENTIFIER, recording_snapshot_time
 
 router = APIRouter(prefix="/evidence", tags=["evidence"])
 
@@ -27,12 +28,19 @@ router = APIRouter(prefix="/evidence", tags=["evidence"])
 def frigate_snapshot(evidence, incident) -> bool:
     return (evidence.type.upper() == "SNAPSHOT" and bool(incident.frigate_event_id)
             and (evidence.file_path.startswith("/api/v1/frigate/cameras/")
-                 or evidence.file_path == f"frigate://events/{incident.frigate_event_id}/snapshot"))
+                 or evidence.file_path == f"frigate://events/{incident.frigate_event_id}/snapshot"
+                 or bool(frigate_recording_frame(evidence, incident))))
 
 
 def frigate_clip(evidence, incident) -> bool:
     return (evidence.type.upper() == "CLIP" and bool(incident.frigate_event_id)
             and evidence.file_path == f"frigate://events/{incident.frigate_event_id}/clip")
+
+
+def frigate_recording_frame(evidence, incident) -> str | None:
+    if evidence.type.upper() == "SNAPSHOT":
+        return recording_snapshot_time(evidence.file_path, incident.frigate_event_id)
+    return None
 
 
 def media_path(reference: str) -> Path:
@@ -120,10 +128,15 @@ async def content(
 
 
 async def frigate_snapshot_bytes(incident):
-    settings = get_settings()
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,255}", incident.frigate_event_id or ""):
         raise ApplicationError("MEDIA_NOT_FOUND", "Recorded evidence is unavailable.", 404)
-    # Resolve only this incident's immutable event ID.
+    return await read_frigate_image(
+        f"/api/events/{quote(incident.frigate_event_id, safe='')}/snapshot.jpg", b"\xff\xd8"
+    )
+
+
+async def read_frigate_image(path: str, signature: bytes) -> bytes:
+    settings = get_settings()
     data = bytearray()
     try:
         async with httpx.AsyncClient(timeout=10, verify=settings.frigate_verify_ssl) as client:
@@ -131,7 +144,7 @@ async def frigate_snapshot_bytes(incident):
                 login = await client.post(f"{settings.frigate_url.rstrip('/')}/api/login",
                     json={"user": settings.frigate_username, "password": settings.frigate_password})
                 login.raise_for_status()
-            async with client.stream("GET", f"{settings.frigate_url.rstrip('/')}/api/events/{quote(incident.frigate_event_id, safe='')}/snapshot.jpg") as result:
+            async with client.stream("GET", f"{settings.frigate_url.rstrip('/')}{path}") as result:
                 if result.status_code == 404:
                     raise ApplicationError("MEDIA_NOT_FOUND", "This snapshot is no longer available in Frigate.", 404)
                 result.raise_for_status()
@@ -141,9 +154,23 @@ async def frigate_snapshot_bytes(incident):
                     data.extend(chunk)
     except httpx.HTTPError:
         raise ApplicationError("MEDIA_UNAVAILABLE", "The snapshot service is unavailable. Try again shortly.", 502) from None
-    if not data.startswith(b"\xff\xd8"):
+    if not data.startswith(signature):
         raise ApplicationError("INVALID_MEDIA", "Frigate did not return a valid snapshot.", 502)
     return bytes(data)
+
+
+async def frigate_recording_frame_bytes(evidence, incident, session, frame_time: str) -> bytes:
+    camera_name = await session.scalar(select(Camera.frigate_camera_name).where(
+        Camera.id == incident.camera_id, Camera.property_id == incident.property_id
+    ))
+    captured_camera = (evidence.evidence_metadata or {}).get("frigate_camera_name")
+    if not FRIGATE_IDENTIFIER.fullmatch(camera_name or "") or camera_name != captured_camera:
+        raise ApplicationError("MEDIA_NOT_FOUND", "The original incident camera is unavailable.", 404)
+    # PNG is supported by both Frigate 0.13 and newer releases.
+    return await read_frigate_image(
+        f"/api/{quote(camera_name, safe='')}/recordings/{frame_time}/snapshot.png",
+        b"\x89PNG\r\n\x1a\n",
+    )
 
 
 async def serve_evidence(evidence, incident, principal, session):
@@ -154,9 +181,15 @@ async def serve_evidence(evidence, incident, principal, session):
         await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
         return await event_media(incident, "clip", None)
     if frigate_snapshot(evidence, incident):
-        content = await frigate_snapshot_bytes(incident)
+        frame_time = frigate_recording_frame(evidence, incident)
+        if frame_time:
+            content = await frigate_recording_frame_bytes(evidence, incident, session, frame_time)
+            media_type = "image/png"
+        else:
+            content = await frigate_snapshot_bytes(incident)
+            media_type = "image/jpeg"
         await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
-        return Response(content, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+        return Response(content, media_type=media_type, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
     path = media_path(evidence.file_path)
     await audit(session, evidence, incident, principal.subject, "EVIDENCE_CONTENT_ACCESSED")
     return FileResponse(path, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"})

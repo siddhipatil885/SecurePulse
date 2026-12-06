@@ -28,6 +28,7 @@ from app.realtime.publisher import EventPublisher
 from app.services.closure_report import CLOSURE_STATUSES, save_closure_report
 from app.services.person_tracker import PersonTracker, TrackedPerson
 from app.services.metadata_budget import compact_metadata, metadata_digest
+from app.services.snapshot_selection import FRIGATE_IDENTIFIER, recording_snapshot_reference, refresh_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,8 @@ class EventProcessor:
         person_tracker: PersonTracker | None = None,
         security_engine_supports_tracking: bool = False,
         alert_routing_destinations: tuple[str, ...] = (),
+        property_alert_destinations: dict[int, tuple[str, ...]] | None = None,
+        auto_dispatch_perimeter_incidents: bool = False,
     ) -> None:
         self.session = session
         self.camera_repository = camera_repository
@@ -88,6 +91,8 @@ class EventProcessor:
         self.person_tracker = person_tracker
         self.security_engine_supports_tracking = security_engine_supports_tracking
         self.alert_routing_destinations = alert_routing_destinations
+        self.property_alert_destinations = property_alert_destinations
+        self.auto_dispatch_perimeter_incidents = auto_dispatch_perimeter_incidents
 
     async def process(self, detection: DetectionEvent) -> EventProcessResult:
         """Process one detection with an idempotent database transaction."""
@@ -185,9 +190,13 @@ class EventProcessor:
                         escalated = await self._apply_correlated_decision(
                             incident, detection, decision, track
                         )
+                        await self._auto_dispatch_perimeter(incident)
                     receipt.security_event = incident
                     await self.event_repository.create_receipt(receipt)
                     await self._persist_available_evidence(incident, detection, track)
+                    if escalated or (was_created and self._needs_entry_snapshot(decision)):
+                        await self._persist_incident_frame(incident, detection, camera,
+                            reason="severity_increase" if escalated else "perimeter_incident_opened")
                     await self.session.commit()
                     if escalated and self.publisher is not None:
                         try:
@@ -279,6 +288,8 @@ class EventProcessor:
             await self.event_repository.create_receipt(receipt)
             await self._add_initial_incident_records(event, detection, lifecycle, revision)
             await self._persist_available_evidence(event, detection, track)
+            if decision is not None and self._needs_entry_snapshot(decision):
+                await self._persist_incident_frame(event, detection, camera, reason="perimeter_incident_opened")
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._add(
                     Alert(
@@ -320,12 +331,52 @@ class EventProcessor:
         existing_types = await self.event_repository.evidence_types(event.id)
         for kind in available:
             if kind not in existing_types:
-                await self._add(Evidence(event_id=event.id, type=kind,
+                evidence = Evidence(event_id=event.id, type=kind,
                     file_path=f"frigate://events/{detection.source_event_id}/{kind.lower()}",
                     timestamp=detection.timestamp, evidence_metadata={
                         "bounding_box": track.bbox if track else None,
                         "face_visible": track.face_visible if track else None,
-                    }))
+                    })
+                if kind == "SNAPSHOT":
+                    refresh_snapshot(evidence, detection, event)
+                await self._add(evidence)
+            elif kind == "SNAPSHOT":
+                # The incident row is already locked by ingestion. Updating a
+                # persistent slot also deduplicates across process restarts.
+                evidence = await self.session.scalar(select(Evidence).where(
+                    Evidence.event_id == event.id, Evidence.type == "SNAPSHOT",
+                    (Evidence.file_path == f"frigate://events/{detection.source_event_id}/snapshot")
+                    | Evidence.file_path.startswith("/api/v1/frigate/cameras/"),
+                ).order_by(Evidence.id).limit(1))
+                if isinstance(evidence, Evidence):
+                    refresh_snapshot(evidence, detection, event)
+
+    @staticmethod
+    def _needs_entry_snapshot(decision: SecurityDecision) -> bool:
+        return decision.event_type in {"ZONE_ENTRY", "LINE_CROSSING", "INTRUSION", "LOITERING"}
+
+    async def _persist_incident_frame(self, event, detection, camera, *, reason: str) -> None:
+        if (detection.source != "frigate" or detection.object_type != "person"
+                or not FRIGATE_IDENTIFIER.fullmatch(camera.frigate_camera_name or "")):
+            return
+        frame_time = detection.metadata.get("frame_time")
+        reference = recording_snapshot_reference(detection.source_event_id, frame_time)
+        if reference is None:
+            return
+        # Do not use start_time as a substitute for the current frame. Frigate
+        # keeps reporting the same start_time throughout a tracked visit.
+        if frame_time < detection.timestamp.timestamp():
+            return
+        if await self.session.scalar(select(Evidence.id).where(
+            Evidence.event_id == event.id, Evidence.file_path == reference
+        ).limit(1)) is None:
+            await self._add(Evidence(event_id=event.id, type="SNAPSHOT", file_path=reference,
+                timestamp=datetime.fromtimestamp(frame_time, tz=timezone.utc), evidence_metadata={
+                    "selection_policy": "frigate_recorded_incident_frame",
+                    "reason": reason,
+                    "frigate_camera_name": camera.frigate_camera_name,
+                    "severity": event.severity,
+                }))
 
     async def _persist_track(self, track: TrackedPerson, camera_id: int) -> None:
         """Upsert the anonymous live projection without storing biometric data."""
@@ -395,19 +446,69 @@ class EventProcessor:
             )
             if event.severity in {"HIGH", "CRITICAL"}:
                 await self._queue_external_alerts(event)
-            await self._maybe_auto_dispatch_camera_incident(event)
+            await self._auto_dispatch_perimeter(event)
+
+    async def _auto_dispatch_perimeter(self, event: SecurityEvent) -> None:
+        """Apply camera dispatch policy and create at most one offer per incident."""
+        policy = await self.session.get(PropertyOperationsPolicy, event.property_id)
+        ranks = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+        if isinstance(policy, PropertyOperationsPolicy):
+            # A property policy owns camera dispatch for that property.
+            if (not policy.camera_auto_dispatch_enabled
+                    or ranks.get(event.severity, 0) < ranks.get(policy.camera_auto_dispatch_min_severity, 3)):
+                return
+            from app.models.tenancy import Property
+
+            property_record = await self.session.get(Property, event.property_id)
+            if property_record is None or property_record.latitude is None or property_record.longitude is None:
+                logger.warning("Camera auto-dispatch skipped because property coordinates are missing",
+                               extra={"incident_id": event.id, "property_id": event.property_id})
+                return
+            required_capabilities = set(policy.camera_auto_dispatch_required_capabilities or [])
+            actor = "system:camera-auto-dispatch"
+        else:
+            if (not self.auto_dispatch_perimeter_incidents
+                    or event.severity not in {"HIGH", "CRITICAL"}
+                    or event.event_type not in {"ZONE_ENTRY", "LOITERING", "REPEATED_APPROACH", "MULTIPLE_PERSONS"}):
+                return
+            required_capabilities = None
+            actor = "system:perimeter_dispatch"
+
+        from app.services.dispatch_service import DispatchService
+
+        request_key = hashlib.sha256((event.incident_key or f"perimeter:{event.id}").encode()).hexdigest()[:40]
+        try:
+            async with self.session.begin_nested():
+                await DispatchService(self.session).dispatch_next(
+                    incident_id=event.id,
+                    property_id=event.property_id,
+                    expires_in_seconds=300,
+                    actor_subject=actor,
+                    correlation_id=f"perimeter-dispatch:{request_key}",
+                    required_capabilities=required_capabilities,
+                    request_key=request_key,
+                )
+        except Exception:
+            logger.exception("Automatic camera dispatch failed", extra={
+                "security_event_id": event.id, "property_id": event.property_id,
+            })
 
     async def _queue_external_alerts(self, event):
         incident_key = event.incident_key or str(event.id)
         guidance = operator_guidance(event.severity)
         policy = await self.session.get(PropertyOperationsPolicy, event.property_id)
-        if policy is None:
-            destinations = self.alert_routing_destinations
+        if isinstance(policy, PropertyOperationsPolicy):
+            ranks = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+            destinations = tuple(
+                destination
+                for threshold, configured in (policy.severity_routes or {}).items()
+                if ranks.get(threshold, 99) <= ranks.get(event.severity, 0)
+                for destination in configured
+            )
+        elif self.property_alert_destinations is not None:
+            destinations = self.property_alert_destinations.get(event.property_id, ())
         else:
-            rank = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-            destinations = tuple(destination for threshold, configured in (policy.severity_routes or {}).items()
-                                 if rank.get(threshold, 99) <= rank.get(event.severity, 0)
-                                 for destination in configured)
+            destinations = self.alert_routing_destinations
         for destination in dict.fromkeys(destinations):
             digest = hashlib.sha256(f"{incident_key}:{destination}".encode()).hexdigest()
             key = f"incident:{digest}:external"
@@ -419,27 +520,6 @@ class EventProcessor:
                          'event_type': event.event_type, 'reason': event.reason,
                          'priority': guidance.priority,
                          'recommended_action': guidance.recommended_action}))
-
-    async def _maybe_auto_dispatch_camera_incident(self, event: SecurityEvent) -> None:
-        policy = await self.session.get(PropertyOperationsPolicy, event.property_id)
-        if policy is None or not policy.camera_auto_dispatch_enabled:
-            return
-        rank = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
-        if rank.get(event.severity, 0) < rank.get(policy.camera_auto_dispatch_min_severity, 3):
-            return
-        from app.models.tenancy import Property
-        property_record = await self.session.get(Property, event.property_id)
-        if property_record is None or property_record.latitude is None or property_record.longitude is None:
-            logger.warning("Camera auto-dispatch skipped because property coordinates are missing",
-                           extra={"incident_id": event.id, "property_id": event.property_id})
-            return
-        from app.services.dispatch_service import DispatchService
-        await DispatchService(self.session).dispatch_next(
-            incident_id=event.id, property_id=event.property_id, expires_in_seconds=300,
-            actor_subject="system:camera-auto-dispatch",
-            correlation_id=f"camera-auto-dispatch:{event.id}",
-            required_capabilities=set(policy.camera_auto_dispatch_required_capabilities or []),
-        )
 
     async def _apply_correlated_decision(
         self,
@@ -497,7 +577,6 @@ class EventProcessor:
                 await self._queue_external_alerts(incident)
             await self._add(Alert(camera_id=incident.camera_id,
                 security_event_id=incident.id, severity=incident.severity, status="ACTIVE"))
-        await self._maybe_auto_dispatch_camera_incident(incident)
         return True
 
     @staticmethod
@@ -575,7 +654,14 @@ class EventProcessor:
                         if self.person_tracker else None
                     ),
                 )
-            return await self.security_engine.evaluate(SecurityContext(**context))
+            security_context = SecurityContext(**context)
+            from app.integrations.local_security_engine import LocalSecurityEngine
+            if isinstance(self.security_engine, LocalSecurityEngine):
+                zones = await self.camera_repository.get_active_perimeter_zones(camera.id)
+                active_tracks = (self.person_tracker.tracks_for_camera(str(camera.id), include_lost=False)
+                                 if self.person_tracker is not None else [])
+                return await self.security_engine.evaluate_with_zones(security_context, zones, active_tracks)
+            return await self.security_engine.evaluate(security_context)
         except SecurityEngineError as error:
             logger.error(
                 "Security engine failure",

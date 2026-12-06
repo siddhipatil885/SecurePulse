@@ -6,10 +6,29 @@ import httpx
 import pytest
 
 from app.services.alert_routing import (
+    AlertRoutingProvider,
     EmergencyWebhookProvider,
+    SmtpAlertProvider,
     TwilioAlertProvider,
     TwilioConfig,
 )
+
+
+@pytest.mark.asyncio
+async def test_email_alert_uses_configured_transport_without_incident_details(monkeypatch):
+    sent = []
+    monkeypatch.setattr(SmtpAlertProvider, "_send", lambda _provider, message: sent.append(message))
+    smtp = SmtpAlertProvider("smtp.example.test", 465, "alerts@example.test")
+    provider = AlertRoutingProvider(None, None, email=smtp)
+    for _ in range(2):
+        result = await provider.deliver("email:owner@example.test", "INCIDENT_EXTERNAL_ALERT",
+                                        {"reason": "Tenant-private detail"}, "email-test")
+        assert result.delivered
+    assert sent[0]["To"] == "owner@example.test"
+    assert sent[0]["Message-ID"] == sent[1]["Message-ID"]
+    assert "Tenant-private detail" not in sent[0].get_content()
+    invalid = await provider.deliver("email:not-an-address", "INCIDENT_EXTERNAL_ALERT", {}, "invalid")
+    assert not invalid.delivered and len(sent) == 2
 
 
 @pytest.mark.asyncio

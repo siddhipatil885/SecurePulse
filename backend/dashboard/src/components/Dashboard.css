@@ -14,6 +14,10 @@
 
 .monitor-layout { display: grid; grid-template-columns: 1fr; gap: 24px; }
 .workspace-tabs { margin-bottom: 20px; }
+.replay-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; }
+.replay-comparison h4 { margin-bottom: 4px; }
+.replay-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.replay-form label { display: grid; gap: 4px; }
 .dashboard-main > [role="status"] { margin-bottom: 16px; }
 
 .dashboard-center-section {

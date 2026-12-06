@@ -7,6 +7,7 @@ import subprocess
 
 from cryptography.fernet import Fernet
 import pytest
+import yaml
 
 from app.core.config import Settings
 from scripts.init_frigate_config import seed_config
@@ -35,7 +36,8 @@ def render(command, overrides=None):
         'DATABASE_URL': '', 'DATABASE_URL_UNPOOLED': '', 'NEON_AUTH_BASE_URL': '', 'NEON_AUTH_JWKS_URL': '',
         'AUTH_ENABLED': 'true', 'APP_ENV': 'production', 'JWT_SECRET': 'compose-test-secret-at-least-32-characters',
         'DISPATCH_NOTIFICATION_PROVIDER': 'disabled', 'MARSHAL_IDENTITY_KEY': '', 'EXPO_PUSH_ACCESS_TOKEN': '',
-        'ALERT_ROUTING_DESTINATIONS': '', 'TWILIO_ACCOUNT_SID': '', 'TWILIO_AUTH_TOKEN': '',
+        'ALERT_ROUTING_DESTINATIONS': '', 'PROPERTY_ALERT_DESTINATIONS': 'null',
+        'TWILIO_ACCOUNT_SID': '', 'TWILIO_AUTH_TOKEN': '',
         'TWILIO_SMS_FROM': '', 'TWILIO_VOICE_FROM': '', 'TWILIO_WHATSAPP_FROM': '',
         'EMERGENCY_POLICE_WEBHOOK_URL': '', 'EMERGENCY_FIRE_WEBHOOK_URL': '',
         'EMERGENCY_AMBULANCE_WEBHOOK_URL': '', 'EMERGENCY_WEBHOOK_SECRET': '',
@@ -49,12 +51,25 @@ def render(command, overrides=None):
     return json.loads(result.stdout)
 
 
+def settings_from_environment(environment):
+    """Parse Compose values through the same environment source as the container.
+
+    Constructor arguments bypass BaseSettings' JSON decoding for dictionaries
+    and other complex fields, including the serialized JSON value ``null``.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        for key, value in environment.items():
+            patch.setenv(key, str(value))
+        return Settings(_env_file=None)
+
+
 def test_default_delivery_stays_disabled_and_identity_files_have_private_persistent_storage(compose_command):
     """Check disabled delivery and a separate writable, persistent identity volume."""
     config = render(compose_command)
     backend = config['services']['backend']
-    settings = Settings(_env_file=None, **backend['environment'])
+    settings = settings_from_environment(backend['environment'])
     assert settings.dispatch_notification_provider == 'disabled'
+    assert settings.auto_dispatch_perimeter_incidents is False
     assert not settings.marshal_identity_key and not settings.marshal_identity_insecure_test_mode
     mount = next(v for v in backend['volumes'] if v['source'] == 'marshal_identities')
     assert mount['type'] == 'volume' and not mount.get('read_only', False)
@@ -111,6 +126,29 @@ def test_camera_config_and_secrets_are_mounted_by_both_services(compose_command)
     for key, value in overrides.items():
         assert backend['environment'][key] == value
 
+def test_webcam_profile_keeps_existing_camera_and_transport_contract():
+    backend = Path(__file__).resolve().parents[1]
+    config_dir = backend / 'frigate' / 'config'
+    normal = yaml.safe_load((config_dir / 'frigate.yml').read_text())
+    webcam = yaml.safe_load((config_dir / 'webcam.yml').read_text())
+    assert set(webcam['cameras']) == set(webcam['go2rtc']['streams']) == {'laptop_camera'}
+    assert webcam['mqtt'] == normal['mqtt']
+    assert webcam['go2rtc']['streams']['laptop_camera'] == normal['go2rtc']['streams']['laptop_camera']
+    assert webcam['cameras']['laptop_camera']['ffmpeg'] == normal['cameras']['laptop_camera']['ffmpeg']
+
+
+def test_webcam_profile_compose_mount_and_readiness(compose_command):
+    services = render(compose_command, {
+        'FRIGATE_CONFIG_FILE': '../frigate/config/webcam.yml',
+        'RTSP_REQUIRED_PATHS': 'webcam',
+    })['services']
+    mount = next(volume for volume in services['frigate-config-init']['volumes']
+                 if volume['target'] == '/seed/frigate.yml')
+    assert Path(mount['source']).name == 'webcam.yml'
+    assert mount['read_only']
+    command = services['video-readiness']['command']
+    assert command[command.index('--paths') + 1] == 'webcam'
+
 
 @pytest.mark.parametrize('mode', ['expo', 'routing'])
 def test_provider_and_identity_settings_reach_backend_configuration(compose_command, mode):
@@ -128,7 +166,26 @@ def test_provider_and_identity_settings_reach_backend_configuration(compose_comm
     environment = config['services']['backend']['environment']
     for key, value in values.items():
         assert environment[key] == value
-    settings = Settings(_env_file=None, **environment)
+    settings = settings_from_environment(environment)
     assert settings.dispatch_notification_provider == mode
     assert settings.parsed_alert_routing_destinations == ('sms:+15550010', 'emergency:police')
     Fernet(settings.marshal_identity_key.encode())
+
+
+@pytest.mark.parametrize(('serialized', 'expected'), [
+    ('null', None),
+    ('{}', {}),
+    ('{"1":["email:owner@example.test"],"2":[]}', {1: ('email:owner@example.test',), 2: ()}),
+])
+def test_property_alert_routing_survives_compose_json_configuration(compose_command, serialized, expected):
+    environment = render(compose_command, {'PROPERTY_ALERT_DESTINATIONS': serialized})['services']['backend']['environment']
+    assert environment['PROPERTY_ALERT_DESTINATIONS'] == serialized
+    settings = settings_from_environment(environment)
+    # None permits the global fallback; an empty mapping explicitly disables it.
+    assert settings.property_alert_destinations == expected
+
+
+@pytest.mark.parametrize(('configured', 'expected'), [('false', False), ('true', True)])
+def test_perimeter_dispatch_opt_in_reaches_container_settings(compose_command, configured, expected):
+    environment = render(compose_command, {'AUTO_DISPATCH_PERIMETER_INCIDENTS': configured})['services']['backend']['environment']
+    assert settings_from_environment(environment).auto_dispatch_perimeter_incidents is expected

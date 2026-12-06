@@ -5,7 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import select, func
 from app.models import Camera, Property, ReporterIncident, Assignment, NotificationOutbox, PanicButton, User, PropertyMembership, MarshalProfile, AuditRecord
-from app.models.operations import NotificationAttempt, NotificationPreference, UserDeviceToken
+from app.models.operations import MarshalAvailability, NotificationAttempt, NotificationPreference, UserDeviceToken
 from app.services.sos import trigger_sos
 from app.services.case_service import CaseService
 from app.core.exceptions import ApplicationError
@@ -148,6 +148,10 @@ async def test_coordinates_validation_and_backward_compatible_edit(site):
 async def test_sos_offers_nearest_eligible_marshal_and_preserves_snapshot(factory):
     async with factory() as session:
         shop = await session.get(Property, 1); shop.latitude = 18.52; shop.longitude = 73.85
+        availability = await session.get(MarshalAvailability, 1)
+        availability.latitude, availability.longitude = 18.52, 73.8501
+        availability.location_updated_at = datetime.now(timezone.utc)
+        availability.location_accuracy_m = 10
         user = User(id=3, subject="test-owner", display_name="Owner")
         session.add(user); await session.flush()
         session.add(PropertyMembership(user_id=3, property_id=1, role="owner")); await session.flush()

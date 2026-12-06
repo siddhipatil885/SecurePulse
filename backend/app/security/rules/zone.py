@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, Tuple
 
+from app.security.config import SecurityConfig
 from app.security.models import EventType, Point, SecurityContext, SecurityRuleResult
 from app.security.rules.base import SecurityRule
 from app.security.zones.geometry import is_point_inside_polygon
@@ -26,8 +27,10 @@ class _ZoneState:
 class ZoneEntryRule(SecurityRule):
     """Detect restricted-zone entry after per-zone confidence and dwell rules."""
 
-    def __init__(self) -> None:
+    def __init__(self, config: SecurityConfig | None = None) -> None:
+        self._config = config or SecurityConfig()
         self._zone_state: Dict[_ZoneStateKey, _ZoneState] = {}
+        self._approaches: dict[tuple[str, str], list[datetime]] = {}
 
     def evaluate(self, context: SecurityContext) -> SecurityRuleResult | None:
         detection = context.detection
@@ -77,17 +80,33 @@ class ZoneEntryRule(SecurityRule):
                 continue
 
             state.emitted = True
+            approach_key = (detection.camera_id, zone.id)
+            threshold = zone.repeated_approach_threshold or self._config.repeated_approach_threshold
+            window_seconds = (zone.repeated_approach_window_seconds
+                              or self._config.repeated_approach_window_seconds)
+            cutoff = now.timestamp() - window_seconds
+            recent = [instant for instant in self._approaches.get(approach_key, [])
+                      if instant.timestamp() >= cutoff]
+            recent.append(now)
+            self._approaches[approach_key] = recent
+            repeated = len(recent)
+            event_type = (EventType.REPEATED_APPROACH
+                          if repeated >= threshold
+                          else EventType.ZONE_ENTRY)
             logger.info("Restricted zone entry detected", extra={
                 "camera_id": detection.camera_id,
                 "zone_id": zone.id,
                 "object_id": detection.object_id,
                 "dwell_seconds": dwell,
+                "recent_approaches": repeated,
             })
             return SecurityRuleResult(
                 triggered=True,
-                event_type=EventType.ZONE_ENTRY,
+                event_type=event_type,
                 severity=zone.severity,
-                reason=f"Person entered restricted zone '{zone.name}'",
+                reason=(f"Repeated restricted-zone approach at '{zone.name}' ({repeated} in window)"
+                        if event_type == EventType.REPEATED_APPROACH
+                        else f"Person entered restricted zone '{zone.name}'"),
                 camera_id=detection.camera_id,
                 object_id=detection.object_id,
                 zone_id=zone.id,
@@ -96,6 +115,8 @@ class ZoneEntryRule(SecurityRule):
                     "minimum_dwell_seconds": zone.minimum_dwell_seconds,
                     "minimum_confidence": zone.minimum_confidence,
                     "policy_zone_id": zone.id,
+                    "repeated_approaches": repeated,
+                    "approach_window_seconds": window_seconds,
                 },
             )
         return None
@@ -105,6 +126,7 @@ class ZoneEntryRule(SecurityRule):
 
     def reset(self) -> None:
         self._zone_state.clear()
+        self._approaches.clear()
 
     def is_inside(self, camera_id: str, object_id: str, zone_id: str) -> bool:
         return (camera_id, object_id, zone_id) in self._zone_state

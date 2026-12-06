@@ -142,6 +142,27 @@ historical GPS are not embedded. Failed downloads can be retried; switching
 properties or signing out cancels a pending download. Offers default to 300
 seconds and the form accepts only 10–300 seconds, matching the backend.
 
+## Webcam-only incident operations
+
+- Use **Incident Replay** to compare the default camera rules with a different
+  confidence or people-count threshold. Use the built-in sample or the latest
+  100 recorded observations for a property camera. Replay starts with fresh
+  rule state and never applies settings or changes live incidents.
+- The incident desk shows the first-acknowledgement target. Set
+  `CASE_ACK_TIMEOUT_SECONDS` in the backend environment to change the default
+  of 120 seconds, or set it to `0` to hide the target.
+- To use **Offer to best available marshal**, acknowledge the camera incident
+  and save the property location first. Ranking requires a marshal location
+  less than two minutes old with reported accuracy of 100 metres or better.
+  The operator must initiate the offer. The manual picker remains available.
+- For property-specific alerts, set `PROPERTY_ALERT_DESTINATIONS` as a JSON
+  mapping from property ID to destinations. When present it replaces the
+  global recipient list, and unmapped properties receive no external alerts.
+  For email, use an `email:` destination and configure `ALERT_SMTP_*` for
+  implicit TLS in the private backend environment. Delivery requires the
+  existing `DISPATCH_NOTIFICATION_PROVIDER=routing` setting and should be
+  verified with a controlled test recipient before use.
+
 ## Compose notification and identity settings
 
 Use the canonical `backend/deployment/docker-compose.yml` and its private

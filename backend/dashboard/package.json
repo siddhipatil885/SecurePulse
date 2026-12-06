@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --experimental-strip-types --test tests/overlayGeometry.test.mjs",
+    "test": "node --experimental-strip-types --test tests/overlayGeometry.test.mjs tests/mqttInboxApi.test.mjs",
     "test:browser": "playwright test",
     "preview": "vite preview"
   },

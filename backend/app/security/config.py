@@ -47,6 +47,8 @@ class SecurityConfig:
     # --- Rule thresholds ---
     loitering_threshold_seconds: float = 15.0
     multiple_person_threshold: int = 3
+    repeated_approach_threshold: int = 3
+    repeated_approach_window_seconds: float = 600.0
 
     # --- Cooldown durations (seconds) ---
     person_detected_cooldown_seconds: float = 5.0
@@ -72,6 +74,7 @@ class SecurityConfig:
             "LOITERING": self.loitering_cooldown_seconds,
             "MULTIPLE_PERSONS": self.multiple_person_cooldown_seconds,
             "LINE_CROSSING": self.line_crossing_cooldown_seconds,
+            "REPEATED_APPROACH": self.zone_entry_cooldown_seconds,
         }
         return mapping.get(event_type, 0.0)
 

@@ -9,6 +9,19 @@ test('owner saves shop, sends one-tap SOS, adds evidence and revokes a physical 
   await page.getByRole('button', { name: 'Edit shop location' }).click();
   await page.getByLabel('Shop latitude').fill('18.52'); await page.getByLabel('Shop longitude').fill('73.85');
   await page.getByRole('button', { name: 'Save property' }).click();
+  const marshalLogin = await page.request.post('/api/v1/auth/login', {
+    data: { email: 'marshal@example.test', password: 'Dashboard-test-pass123' },
+  });
+  expect(marshalLogin.ok()).toBeTruthy();
+  const { access_token } = await marshalLogin.json();
+  const availability = await page.request.put('/api/v1/dispatch/marshal/availability', {
+    headers: { Authorization: `Bearer ${access_token}` },
+    data: {
+      property_id: 1, on_duty: true, available: true,
+      latitude: 18.5201, longitude: 73.8501, accuracy_m: 10, captured_at: new Date().toISOString(),
+    },
+  });
+  expect(availability.ok()).toBeTruthy();
   await page.getByRole('button', { name: 'SOS — dispatch to shop' }).click();
   await expect(page.getByLabel('Emergency SOS')).toContainText('Dispatch status: OFFERED');
   await page.getByLabel('Attach SOS evidence').setInputFiles({ name: 'proof.jpg', mimeType: 'image/jpeg', buffer: Buffer.from([255, 216, 255, 217]) });

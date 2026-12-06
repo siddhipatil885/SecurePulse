@@ -19,6 +19,7 @@ from app.database.base import Base
 from app.main import app
 from app.models import Camera, Evidence, Property, PropertyMembership, SecurityEvent, User
 from app.models.operations import IncidentStatusHistory, AuditRecord
+from app.models.mqtt_inbox import MQTTEventInbox
 
 PASSWORD = "Dashboard-test-pass123"
 SECRET = "dashboard-test-only-secret-at-least-32-characters"
@@ -65,6 +66,40 @@ async def login(client, email="owner@example.test"):
     response = await client.post(ROOT + "/auth/login", json={"email": email, "password": PASSWORD})
     assert response.status_code == 200, response.text
     return response
+
+
+async def test_incident_replay_compares_rules_without_mutating_camera_data(site):
+    client, factory, _ = site
+    await login(client)
+    route = ROOT + "/properties/1/incident-replay"
+    first = await client.post(route, json={"confidence_threshold": 0.7})
+    assert first.status_code == 200, first.text
+    assert (await client.post(route, json={"confidence_threshold": 0.7})).json() == first.json()
+    rows = first.json()["rows"]
+    assert rows[0]["baseline"][0]["event_type"] == "PERSON_DETECTED"
+    assert rows[0]["proposed"] == []
+    assert any(item["event_type"] == "MULTIPLE_PERSONS" for item in rows[-1]["baseline"])
+    assert not any(item["event_type"] == "MULTIPLE_PERSONS" for item in rows[-1]["proposed"])
+
+    now = datetime.now(timezone.utc)
+    async with factory() as session:
+        session.add(MQTTEventInbox(
+            idempotency_key="replay-test-1", topic="frigate/events", source_event_id="replay-test",
+            event_phase="new", camera_name="camera1", object_type="person", confidence=0.8,
+            property_id=1, camera_id=1, status="PROCESSED", occurred_at=now,
+            payload={"type": "new", "after": {"id": "replay-test", "camera": "camera1", "label": "person",
+                     "top_score": 0.8, "start_time": now.timestamp()}},
+        ))
+        await session.commit()
+    recorded = await client.post(route, json={"camera_id": 1})
+    assert recorded.status_code == 200, recorded.text
+    assert recorded.json()["rows"][0]["confidence"] == 0.8
+    assert (await client.post(route, json={"camera_id": 2})).status_code == 404
+    await login(client, "reader@example.test")
+    assert (await client.post(route, json={})).status_code == 403
+    async with factory() as session:
+        assert await session.scalar(select(func.count()).select_from(SecurityEvent)) == 3
+        assert await session.scalar(select(MQTTEventInbox.status)) == "PROCESSED"
 
 
 def registration(**changes):

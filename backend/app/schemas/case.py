@@ -57,6 +57,8 @@ class CaseDetail(CaseSummary):
     zone: str | None = None
     allowed_actions: list[str]
     dispatch_allowed: bool
+    acknowledgement_due_at: datetime | None = None
+    acknowledged_at: datetime | None = None
 
 
 class CaseInput(BaseModel):
@@ -85,6 +87,17 @@ class CaseOffer(CaseInput):
     @classmethod
     def trim(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("required_capabilities")
+    @classmethod
+    def normalize_required_capabilities(cls, values):
+        return normalized_capabilities(values)
+
+
+class RankedCameraOffer(CaseInput):
+    expires_in_seconds: int = Field(default=60, ge=10, le=300)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+    required_capabilities: list[str] = Field(default_factory=list, max_length=10)
 
     @field_validator("required_capabilities")
     @classmethod

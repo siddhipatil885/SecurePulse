@@ -82,6 +82,7 @@ async def workspace(user: User = Depends(get_reporter), session: AsyncSession = 
     ).order_by((Property.id == profile.property_id).desc(), Property.name))).all()
     return {'property_id': property_record.id, 'property_name': property_record.name,
             'verification_status': profile.verification_status,
+            'onboarding_required': get_settings().marshal_onboarding_required,
             'service_area': profile.service_area, 'capacity': profile.capacity,
             'territory': [{'property_id': shop.id, 'property_name': shop.name,
                            'primary': shop.id == profile.property_id}

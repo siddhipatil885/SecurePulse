@@ -105,7 +105,7 @@ services:
     command: ["python", "/opt/init_frigate_config.py"]
     volumes:
       - frigate_config:/config
-      - ../frigate/config/frigate.yml:/seed/frigate.yml:ro
+      - ${FRIGATE_CONFIG_FILE:-../frigate/config/frigate.yml}:/seed/frigate.yml:ro
       - ../scripts/init_frigate_config.py:/opt/init_frigate_config.py:ro
 
   frigate:
@@ -179,15 +179,23 @@ services:
       # The canonical deployment must fail closed. Local development can still
       # opt out explicitly in backend/.env.
       AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      CASE_ACK_TIMEOUT_SECONDS: ${CASE_ACK_TIMEOUT_SECONDS:-120}
       APP_ENV: ${APP_ENV:-development}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
       DASHBOARD_REGISTRATION_ENABLED: ${DASHBOARD_REGISTRATION_ENABLED:-false}
       ROUTING_BASE_URL: ${ROUTING_BASE_URL:-}
       ROUTING_TIMEOUT_SECONDS: ${ROUTING_TIMEOUT_SECONDS:-2}
       DISPATCH_NOTIFICATION_PROVIDER: ${DISPATCH_NOTIFICATION_PROVIDER:-disabled}
+      AUTO_DISPATCH_PERIMETER_INCIDENTS: ${AUTO_DISPATCH_PERIMETER_INCIDENTS:-false}
       EXPO_PUSH_ACCESS_TOKEN: ${EXPO_PUSH_ACCESS_TOKEN:-}
       SOS_RATE_SIGNAL_PER_MINUTE: ${SOS_RATE_SIGNAL_PER_MINUTE:-5}
       ALERT_ROUTING_DESTINATIONS: ${ALERT_ROUTING_DESTINATIONS:-}
+      PROPERTY_ALERT_DESTINATIONS: ${PROPERTY_ALERT_DESTINATIONS:-null}
+      ALERT_SMTP_HOST: ${ALERT_SMTP_HOST:-}
+      ALERT_SMTP_PORT: ${ALERT_SMTP_PORT:-465}
+      ALERT_SMTP_FROM: ${ALERT_SMTP_FROM:-}
+      ALERT_SMTP_USERNAME: ${ALERT_SMTP_USERNAME:-}
+      ALERT_SMTP_PASSWORD: ${ALERT_SMTP_PASSWORD:-}
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
       TWILIO_SMS_FROM: ${TWILIO_SMS_FROM:-}

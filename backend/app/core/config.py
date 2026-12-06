@@ -1,244 +1,446 @@
-"""Typed application configuration."""
+"""FastAPI application entry point."""
 
-from functools import lru_cache
-from typing import Literal
+import asyncio
+import logging
+import queue
+from datetime import datetime, timedelta, timezone
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import delete
+
+from app.api.sos import router as sos_router
+from app.api.cameras import router as cameras_router
+from app.api.perimeter import router as perimeter_router
+from app.api.perimeter_dashboard import router as perimeter_dashboard_router
+from app.api.dispatch import router as dispatch_router
+from app.api.marshal import router as marshal_router
+from app.api.marshal_onboarding import router as marshal_onboarding_router
+from app.api.evidence import router as evidence_router
+from app.api.events import router as events_router
+from app.api.frigate import router as frigate_router
+from app.api.health import router as health_router
+from app.api.incidents import router as incidents_router
+from app.api.properties import router as properties_router
+from app.api.realtime import router as realtime_router
+from app.api.reporter import router as reporter_router
+from app.api.tracks import router as tracks_router
+from app.api.dashboard import router as dashboard_router
+from app.api.operator_cases import router as operator_cases_router
+from app.api.reporter_live import router as reporter_live_router
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.api.account_recovery import router as account_recovery_router
+from app.core.config import get_settings
+from app.core.dependencies import get_event_publisher, get_person_tracker
+from app.core.exceptions import register_exception_handlers
+from app.core.logging import configure_logging
+from app.core.upload_limit import EvidenceUploadLimitMiddleware
+from app.services.expo_push import ExpoPushWorker
+from app.services.alert_routing import (
+    AlertRoutingProvider,
+    EmergencyWebhookProvider,
+    SmtpAlertProvider,
+    TwilioAlertProvider,
+    TwilioConfig,
+)
+from app.database.database import dispose_database, get_session_factory
+from app.models import MarshalLocationHistory
+from app.domain.events import DetectionEvent
+from app.integrations.local_security_engine import LocalSecurityEngine
+from app.integrations.security_engine import HttpSecurityEngine
+from app.repositories.cameras import CameraRepository
+from app.repositories.events import EventRepository
+from app.services.dispatch_workers import (
+    NotificationDispatcher,
+    ExternalAlertDispatcher,
+    RecordingFakeProvider,
+    TimeoutEscalator,
+    ResponseSLAMonitor,
+)
+from app.services.event_processor import EventProcessor
+from app.services.mqtt_inbox_service import MQTTInboxService
+from app.workers.frigate_listener import FrigateListener
+
+logger = logging.getLogger(__name__)
+
+# Global state for MQTT listener and related services
+_frigate_listener: FrigateListener | None = None
+_mqtt_connected = False
+_mqtt_event_queue: queue.Queue[DetectionEvent] | None = None
+_mqtt_queue_rejections = 0
+_mqtt_processing_failures = 0
+_mqtt_inbox_service: MQTTInboxService | None = None
 
 
-class Settings(BaseSettings):
-    """Runtime settings loaded from environment variables or a .env file."""
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """Initialize MQTT listener and manage application lifecycle."""
 
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        case_sensitive=False,
-        populate_by_name=True,
-        extra="ignore",
-    )
+    global _frigate_listener, _mqtt_connected, _mqtt_event_queue
+    global _mqtt_queue_rejections, _mqtt_processing_failures, _mqtt_inbox_service
 
-    routing_base_url: str = Field(default="", validation_alias="ROUTING_BASE_URL")
-    routing_timeout_seconds: float = Field(default=2.0, gt=0, le=10, validation_alias="ROUTING_TIMEOUT_SECONDS")
-    app_name: str = Field(default="EDI-SecurePulse", validation_alias="APP_NAME")
-    app_env: Literal["development", "staging", "production"] = Field(
-        default="development", validation_alias="APP_ENV"
-    )
-    host: str = Field(default="0.0.0.0", validation_alias="HOST")
-    port: int = Field(default=8000, ge=1, le=65535, validation_alias="PORT")
-    cors_origins: str = Field(
-        default="http://localhost:5500,http://127.0.0.1:5500,http://localhost:5173,http://127.0.0.1:5173",
-        validation_alias="CORS_ORIGINS",
-    )
-    database_url: str = Field(default="", validation_alias="DATABASE_URL")
-    database_url_unpooled: str = Field(default="", validation_alias="DATABASE_URL_UNPOOLED")
-    database_storage_budget_bytes: int = Field(default=1_000_000_000, ge=1_000_000, validation_alias="DATABASE_STORAGE_BUDGET_BYTES")
-    neon_auth_base_url: str = Field(default="", validation_alias="NEON_AUTH_BASE_URL")
-    neon_auth_jwks_url: str = Field(default="", validation_alias="NEON_AUTH_JWKS_URL")
-    evidence_storage: Literal["local", "s3"] = Field(default="local", validation_alias="EVIDENCE_STORAGE")
-    evidence_bucket: str = Field(default="assets", validation_alias="EVIDENCE_BUCKET")
-    aws_access_key_id: str = Field(default="", validation_alias="AWS_ACCESS_KEY_ID", repr=False)
-    aws_secret_access_key: str = Field(default="", validation_alias="AWS_SECRET_ACCESS_KEY", repr=False)
-    aws_endpoint_url_s3: str = Field(default="", validation_alias="AWS_ENDPOINT_URL_S3")
-    aws_region: str = Field(default="", validation_alias="AWS_REGION")
-    frigate_url: str = Field(default="http://localhost:5000", validation_alias="FRIGATE_URL")
-    go2rtc_url: str = Field(default="http://localhost:1984", validation_alias="GO2RTC_URL")
-    frigate_username: str | None = Field(default=None, validation_alias="FRIGATE_USERNAME")
-    frigate_password: str | None = Field(default=None, validation_alias="FRIGATE_PASSWORD")
-    frigate_verify_ssl: bool = Field(default=True, validation_alias="FRIGATE_VERIFY_SSL")
-    security_engine_url: str = Field(
-        default="http://localhost:8100", validation_alias="SECURITY_ENGINE_URL"
-    )
-    security_engine_decision_path: str = Field(
-        default="/decide", validation_alias="SECURITY_ENGINE_DECISION_PATH"
-    )
-    security_engine_timeout_seconds: float = Field(
-        default=5.0, gt=0, validation_alias="SECURITY_ENGINE_TIMEOUT_SECONDS"
-    )
-    security_engine_failure_mode: Literal["STORE_UNCLASSIFIED", "REJECT"] = Field(
-        default="STORE_UNCLASSIFIED", validation_alias="SECURITY_ENGINE_FAILURE_MODE"
-    )
-    security_engine_supports_tracking: bool = Field(
-        default=False, validation_alias="SECURITY_ENGINE_SUPPORTS_TRACKING"
-    )
-    use_local_security_engine: bool = Field(
-        default=False, validation_alias="USE_LOCAL_SECURITY_ENGINE"
-    )
-    auth_enabled: bool = Field(default=False, validation_alias="AUTH_ENABLED")
-    dashboard_registration_enabled: bool = Field(default=True, validation_alias="DASHBOARD_REGISTRATION_ENABLED")
-    dispatch_notification_provider: Literal["disabled", "recording-fake", "expo", "routing"] = Field(
-        default="disabled", validation_alias="DISPATCH_NOTIFICATION_PROVIDER")
-    expo_push_access_token: str = Field(default='', validation_alias='EXPO_PUSH_ACCESS_TOKEN', repr=False)
-    twilio_account_sid: str = Field(default="", validation_alias="TWILIO_ACCOUNT_SID", repr=False)
-    twilio_auth_token: str = Field(default="", validation_alias="TWILIO_AUTH_TOKEN", repr=False)
-    twilio_sms_from: str = Field(default="", validation_alias="TWILIO_SMS_FROM")
-    twilio_voice_from: str = Field(default="", validation_alias="TWILIO_VOICE_FROM")
-    twilio_whatsapp_from: str = Field(default="", validation_alias="TWILIO_WHATSAPP_FROM")
-    emergency_police_webhook_url: str = Field(default="", validation_alias="EMERGENCY_POLICE_WEBHOOK_URL")
-    emergency_fire_webhook_url: str = Field(default="", validation_alias="EMERGENCY_FIRE_WEBHOOK_URL")
-    emergency_ambulance_webhook_url: str = Field(default="", validation_alias="EMERGENCY_AMBULANCE_WEBHOOK_URL")
-    emergency_webhook_secret: str = Field(default="", validation_alias="EMERGENCY_WEBHOOK_SECRET", repr=False)
-    alert_routing_destinations: str = Field(default="", validation_alias="ALERT_ROUTING_DESTINATIONS")
-    alert_smtp_host: str = Field(default="", validation_alias="ALERT_SMTP_HOST")
-    alert_smtp_port: int = Field(default=587, ge=1, le=65535, validation_alias="ALERT_SMTP_PORT")
-    alert_smtp_username: str = Field(default="", validation_alias="ALERT_SMTP_USERNAME")
-    alert_smtp_password: str = Field(default="", validation_alias="ALERT_SMTP_PASSWORD", repr=False)
-    alert_smtp_from: str = Field(default="", validation_alias="ALERT_SMTP_FROM")
-    evidence_root: str = Field(default="", validation_alias="EVIDENCE_ROOT")
-    marshal_identity_key: str = Field(default='', validation_alias='MARSHAL_IDENTITY_KEY', repr=False)
-    marshal_identity_root: str = Field(default='', validation_alias='MARSHAL_IDENTITY_ROOT')
-    marshal_identity_insecure_test_mode: bool = Field(default=False, validation_alias='MARSHAL_IDENTITY_INSECURE_TEST_MODE')
-    marshal_onboarding_required: bool = Field(default=True, validation_alias='MARSHAL_ONBOARDING_REQUIRED')
-    reporter_evidence_max_bytes: int = Field(default=10_000_000, ge=1_000_000, validation_alias="REPORTER_EVIDENCE_MAX_BYTES")
-    reporter_evidence_max_files: int = Field(default=5, ge=1, le=50, validation_alias="REPORTER_EVIDENCE_MAX_FILES")
-    reporter_evidence_max_incident_bytes: int = Field(default=50_000_000, ge=1_000_000, validation_alias="REPORTER_EVIDENCE_MAX_INCIDENT_BYTES")
-    reporter_evidence_max_property_bytes: int = Field(default=1_000_000_000, ge=1_000_000, validation_alias="REPORTER_EVIDENCE_MAX_PROPERTY_BYTES")
-    reporter_evidence_min_free_bytes: int = Field(default=1_000_000_000, ge=0, validation_alias="REPORTER_EVIDENCE_MIN_FREE_BYTES")
-    mutation_rate_limit_per_minute: int = Field(
-        default=30, ge=1, validation_alias="MUTATION_RATE_LIMIT_PER_MINUTE"
-    )
-    sos_rate_signal_per_minute: int = Field(
-        default=5, ge=1, validation_alias="SOS_RATE_SIGNAL_PER_MINUTE"
-    )
-    jwt_secret: str = Field(default="", validation_alias="JWT_SECRET")
-    jwt_algorithm: Literal["HS256", "HS384", "HS512"] = Field(
-        default="HS256", validation_alias="JWT_ALGORITHM"
-    )
-    jwt_issuer: str | None = Field(default=None, validation_alias="JWT_ISSUER")
-    notification_webhook_url: str = Field(default="", validation_alias="NOTIFICATION_WEBHOOK_URL")
-    notification_webhook_token: str = Field(default="", validation_alias="NOTIFICATION_WEBHOOK_TOKEN")
-    mqtt_host: str = Field(default="localhost", validation_alias="MQTT_HOST")
-    mqtt_port: int = Field(default=1883, ge=1, le=65535, validation_alias="MQTT_PORT")
-    mqtt_username: str | None = Field(default=None, validation_alias="MQTT_USERNAME")
-    mqtt_password: str | None = Field(default=None, validation_alias="MQTT_PASSWORD")
-    mqtt_event_queue_size: int = Field(
-        default=256, ge=1, le=10000, validation_alias="MQTT_EVENT_QUEUE_SIZE"
-    )
-    frigate_mqtt_topic: str = Field(
-        default="frigate/events", validation_alias="FRIGATE_MQTT_TOPIC"
-    )
-    mqtt_client_id: str = Field(
-        default="securepulse-backend", validation_alias="MQTT_CLIENT_ID"
-    )
-    mqtt_reconnect_min_delay: int = Field(
-        default=1, ge=1, validation_alias="MQTT_RECONNECT_MIN_DELAY"
-    )
-    mqtt_reconnect_max_delay: int = Field(
-        default=30, ge=1, validation_alias="MQTT_RECONNECT_MAX_DELAY"
-    )
-    mqtt_qos: int = Field(default=1, ge=0, le=2, validation_alias="MQTT_QOS")
-    mqtt_clean_session: bool = Field(default=False, validation_alias="MQTT_CLEAN_SESSION")
-    mqtt_manual_ack: bool = Field(default=True, validation_alias="MQTT_MANUAL_ACK")
-    mqtt_inbox_max_retries: int = Field(
-        default=5, ge=1, le=50, validation_alias="MQTT_INBOX_MAX_RETRIES"
-    )
-    mqtt_inbox_retry_base_delay: float = Field(
-        default=1.0, ge=0.1, validation_alias="MQTT_INBOX_RETRY_BASE_DELAY"
-    )
-    mqtt_inbox_retry_max_delay: float = Field(
-        default=60.0, ge=1.0, validation_alias="MQTT_INBOX_RETRY_MAX_DELAY"
-    )
-    mqtt_inbox_batch_size: int = Field(
-        default=50, ge=1, le=500, validation_alias="MQTT_INBOX_BATCH_SIZE"
-    )
-    mqtt_inbox_poll_interval_seconds: float = Field(
-        default=0.5, ge=0.05, validation_alias="MQTT_INBOX_POLL_INTERVAL_SECONDS"
-    )
-    mqtt_inbox_lease_timeout_seconds: int = Field(
-        default=300, ge=10, le=86400, validation_alias="MQTT_INBOX_LEASE_TIMEOUT_SECONDS"
-    )
-    frigate_event_cooldown_seconds: float = Field(
-        default=30.0, ge=0, validation_alias="FRIGATE_EVENT_COOLDOWN_SECONDS"
-    )
-    tracking_lost_track_timeout_seconds: float = Field(
-        default=3.0, gt=0, validation_alias="TRACKING_LOST_TRACK_TIMEOUT_SECONDS"
-    )
-    tracking_minimum_detection_confidence: float = Field(
-        default=0.5, ge=0, le=1, validation_alias="TRACKING_MINIMUM_DETECTION_CONFIDENCE"
-    )
-    log_level: str = Field(default="INFO", validation_alias="LOG_LEVEL")
-    frame_width: int = Field(default=1280, gt=0, validation_alias="FRAME_WIDTH")
-    frame_height: int = Field(default=720, gt=0, validation_alias="FRAME_HEIGHT")
-    camera_credential_key: str = Field(
-        default="", validation_alias="CAMERA_CREDENTIAL_KEY", repr=False
-    )
-    camera_discovery_allowed_cidrs: str = Field(
-        default="192.168.0.0/16,10.0.0.0/8,172.16.0.0/12",
-        validation_alias="CAMERA_DISCOVERY_ALLOWED_CIDRS",
-    )
-    frigate_config_path: str = Field(
-        default="", validation_alias="FRIGATE_CONFIG_PATH"
-    )
-    frigate_stream_secrets_dir: str = Field(
-        default="", validation_alias="FRIGATE_STREAM_SECRETS_DIR"
-    )
-    frigate_auto_reload: bool = Field(
-        default=False, validation_alias="FRIGATE_AUTO_RELOAD"
-    )
-    webrtc_ice_servers: str = Field(
-        default="", validation_alias="WEBRTC_ICE_SERVERS"
-    )
-    webrtc_turn_username: str = Field(
-        default="", validation_alias="WEBRTC_TURN_USERNAME", repr=False
-    )
-    webrtc_turn_credential: str = Field(
-        default="", validation_alias="WEBRTC_TURN_CREDENTIAL", repr=False
-    )
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    logger.info("Application startup", extra={"app_name": settings.app_name})
+    if settings.dispatch_notification_provider == "disabled":
+        logger.warning("Push delivery is disabled; notification intents will remain queued for later delivery")
+    elif settings.dispatch_notification_provider == "expo":
+        logger.info("Expo push delivery is explicitly enabled")
+        if not settings.expo_push_access_token:
+            logger.warning("EXPO_PUSH_ACCESS_TOKEN is unset; Expo requests will be unauthenticated")
+    elif settings.dispatch_notification_provider == "routing":
+        logger.info("Expo push and configured external alert routing are explicitly enabled")
+        if not settings.expo_push_access_token:
+            logger.warning("EXPO_PUSH_ACCESS_TOKEN is unset; Expo requests will be unauthenticated")
 
-    @model_validator(mode="after")
-    def validate_authentication_configuration(self) -> "Settings":
-        from urllib.parse import urlsplit
-        for endpoint in (self.neon_auth_base_url, self.aws_endpoint_url_s3):
-            if endpoint:
-                parsed = urlsplit(endpoint)
-                if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-                    raise ValueError("Neon service endpoints must be HTTPS without credentials, query or fragment")
-        if self.evidence_storage == "s3" and not all((self.evidence_bucket, self.aws_access_key_id,
-                self.aws_secret_access_key, self.aws_endpoint_url_s3, self.aws_region)):
-            raise ValueError("S3 evidence requires a bucket and complete AWS_* configuration")
-        if bool(self.mqtt_username) != bool(self.mqtt_password):
-            raise ValueError("MQTT_USERNAME and MQTT_PASSWORD must be configured together")
-        if self.auth_enabled and len(self.jwt_secret) < 32:
-            raise ValueError("JWT_SECRET must contain at least 32 characters when authentication is enabled")
-        if self.app_env in {"staging", "production"} and not self.auth_enabled:
-            raise ValueError("AUTH_ENABLED must be true in staging and production")
-        if self.app_env == "production" and not self.marshal_onboarding_required:
-            raise ValueError("MARSHAL_ONBOARDING_REQUIRED must be true in production")
-        if self.app_env in {"staging", "production"} and self.dispatch_notification_provider == "recording-fake":
-            raise ValueError("The recording fake notification provider is development-only")
-        if self.dispatch_notification_provider == "routing" and (
-            bool(self.twilio_account_sid) != bool(self.twilio_auth_token)
-        ):
-            raise ValueError("TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN must be configured together")
-        if bool(self.alert_smtp_username) != bool(self.alert_smtp_password):
-            raise ValueError("ALERT_SMTP_USERNAME and ALERT_SMTP_PASSWORD must be configured together")
-        if self.alert_smtp_host and not self.alert_smtp_from:
-            raise ValueError("ALERT_SMTP_FROM is required when ALERT_SMTP_HOST is configured")
-        if self.app_env in {"staging", "production"} and not self.database_url:
-            raise ValueError("DATABASE_URL must be configured in staging and production")
-        if not self.parsed_cors_origins:
-            raise ValueError("CORS_ORIGINS must contain at least one origin")
-        if self.app_env in {"staging", "production"} and "*" in self.parsed_cors_origins:
-            raise ValueError("Wildcard CORS origins are not allowed in staging or production")
-        return self
+    _mqtt_event_queue = queue.Queue(maxsize=settings.mqtt_event_queue_size)
+    _mqtt_queue_rejections = 0
+    _mqtt_processing_failures = 0
 
-    @property
-    def parsed_cors_origins(self) -> list[str]:
-        """Return normalized comma-separated browser origins."""
-        return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
+    track_reaper_task: asyncio.Task[None] | None = None
+    detection_worker_task: asyncio.Task[None] | None = None
+    dispatch_worker_task: asyncio.Task[None] | None = None
+    session_factory = None
 
-    @property
-    def parsed_alert_routing_destinations(self) -> tuple[str, ...]:
-        """Return explicitly configured external destinations."""
-        return tuple(
-            destination.strip()
-            for destination in self.alert_routing_destinations.split(",")
-            if destination.strip()
+    try:
+        event_publisher = get_event_publisher()
+        person_tracker = get_person_tracker()
+        session_factory = get_session_factory()
+
+        using_local_security_engine = settings.use_local_security_engine
+        security_engine = (
+            LocalSecurityEngine()
+            if using_local_security_engine
+            else HttpSecurityEngine(settings)
         )
 
+        async def on_detection_async(detection: DetectionEvent) -> None:
+            """Process one Frigate event."""
+            global _mqtt_processing_failures
 
-@lru_cache
-def get_settings() -> Settings:
-    """Return the process-wide settings instance."""
+            try:
+                async with session_factory() as session:
+                    processor = EventProcessor(
+                        session=session,
+                        camera_repository=CameraRepository(session),
+                        event_repository=EventRepository(session),
+                        security_engine=security_engine,
+                        security_engine_failure_mode=settings.security_engine_failure_mode,
+                        publisher=event_publisher,
+                        event_cooldown_seconds=settings.frigate_event_cooldown_seconds,
+                        person_tracker=person_tracker,
+                        security_engine_supports_tracking=(
+                            using_local_security_engine
+                            or settings.security_engine_supports_tracking
+                        ),
+                        alert_routing_destinations=settings.parsed_alert_routing_destinations,
+                        property_alert_destinations=settings.property_alert_destinations,
+                        auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
+                    )
+                    result = await processor.process(detection)
+                    logger.info(
+                        "Processed Frigate detection",
+                        extra={
+                            "event_id": detection.source_event_id,
+                            "camera": detection.camera,
+                            "duplicate": result.duplicate,
+                        },
+                    )
+            except Exception as error:
+                _mqtt_processing_failures += 1
+                logger.error(
+                    "Failed to process Frigate detection",
+                    extra={
+                        "source_event_id": detection.source_event_id,
+                        "camera": detection.camera,
+                        "stage": "event_processor",
+                        "reason": str(error),
+                    },
+                    exc_info=True,
+                )
 
-    return Settings()
+        def on_detection(detection: DetectionEvent) -> None:
+            """Enqueue work without blocking the Paho MQTT callback."""
+            global _mqtt_queue_rejections
+
+            event_queue = _mqtt_event_queue
+            if event_queue is None:
+                logger.error(
+                    "Frigate event queue is unavailable",
+                    extra={
+                        "source_event_id": detection.source_event_id,
+                        "camera": detection.camera,
+                        "reason": "queue_unavailable",
+                    },
+                )
+                return
+
+            try:
+                event_queue.put_nowait(detection)
+            except queue.Full:
+                _mqtt_queue_rejections += 1
+                logger.error(
+                    "Frigate event queue is full; event rejected",
+                    extra={
+                        "source_event_id": detection.source_event_id,
+                        "camera": detection.camera,
+                        "reason": "queue_full",
+                    },
+                )
+            else:
+                logger.debug(
+                    "Queued Frigate event",
+                    extra={
+                        "source_event_id": detection.source_event_id,
+                        "camera": detection.camera,
+                        "queue_depth": event_queue.qsize(),
+                        "stage": "queued",
+                    },
+                )
+
+        async def process_detection_queue() -> None:
+            """Process queued events one at a time."""
+            event_queue = _mqtt_event_queue
+            if event_queue is None:
+                return
+
+            while True:
+                try:
+                    detection = await asyncio.to_thread(
+                        event_queue.get,
+                        True,
+                        1.0,
+                    )
+                except queue.Empty:
+                    continue
+
+                try:
+                    await on_detection_async(detection)
+                finally:
+                    event_queue.task_done()
+
+        detection_worker_task = asyncio.create_task(process_detection_queue())
+
+        inbox_service = MQTTInboxService(
+            session_factory=session_factory,
+            settings=settings,
+        )
+        _mqtt_inbox_service = inbox_service
+
+        def processor_builder(session: AsyncSession) -> EventProcessor:
+            return EventProcessor(
+                session=session,
+                camera_repository=CameraRepository(session),
+                event_repository=EventRepository(session),
+                security_engine=security_engine,
+                security_engine_failure_mode=settings.security_engine_failure_mode,
+                publisher=event_publisher,
+                event_cooldown_seconds=settings.frigate_event_cooldown_seconds,
+                person_tracker=person_tracker,
+                security_engine_supports_tracking=(
+                    using_local_security_engine
+                    or settings.security_engine_supports_tracking
+                ),
+                alert_routing_destinations=settings.parsed_alert_routing_destinations,
+                property_alert_destinations=settings.property_alert_destinations,
+                auto_dispatch_perimeter_incidents=settings.auto_dispatch_perimeter_incidents,
+            )
+
+        inbox_service.set_processor_builder(processor_builder)
+        inbox_service.start_worker()
+
+        _frigate_listener = FrigateListener(
+            on_detection=on_detection,
+            settings=settings,
+            inbox_persister=inbox_service.ingest_message,
+            loop=asyncio.get_running_loop(),
+        )
+        _mqtt_connected = _frigate_listener.start()
+
+        if _mqtt_connected:
+            logger.info(
+                "Frigate MQTT listener started",
+                extra={"host": settings.mqtt_host, "port": settings.mqtt_port},
+            )
+        else:
+            logger.warning("Frigate MQTT listener failed to connect")
+
+        async def expire_lost_tracks() -> None:
+            while True:
+                await asyncio.sleep(1)
+                expired = person_tracker.expire_stale()
+                for camera_id in {track.camera_id for track in expired}:
+                    await event_publisher.publish_tracks(
+                        camera_id,
+                        person_tracker.tracks_for_camera(camera_id),
+                    )
+
+        track_reaper_task = asyncio.create_task(expire_lost_tracks())
+
+    except Exception as error:
+        logger.error(
+            "Failed to initialize MQTT listener",
+            extra={"error": str(error)},
+            exc_info=True,
+        )
+
+    if session_factory is not None:
+
+        async def run_dispatch_workers() -> None:
+            timeout_worker = TimeoutEscalator(session_factory)
+            sla_monitor = ResponseSLAMonitor(session_factory)
+            next_location_cleanup = datetime.now(timezone.utc)
+            # Preserve delivery intents by default. Recording a drill is opt-in
+            # and must never silently mark a real notification as delivered.
+            fake_provider = RecordingFakeProvider() if settings.dispatch_notification_provider == "recording-fake" else None
+            app.state.notification_provider = fake_provider
+            notification_worker = NotificationDispatcher(session_factory, fake_provider,
+                worker_id="local-fake-provider") if fake_provider is not None else None
+            external_worker = None
+            if settings.dispatch_notification_provider in {'expo', 'routing'}:
+                notification_worker = ExpoPushWorker(session_factory, settings.expo_push_access_token)
+            if settings.dispatch_notification_provider == "routing":
+                routing_provider = AlertRoutingProvider(
+                    TwilioAlertProvider(TwilioConfig(
+                        settings.twilio_account_sid,
+                        settings.twilio_auth_token,
+                        settings.twilio_sms_from,
+                        settings.twilio_voice_from,
+                        settings.twilio_whatsapp_from,
+                    )) if settings.twilio_account_sid else None,
+                    EmergencyWebhookProvider({
+                        "police": settings.emergency_police_webhook_url,
+                        "fire": settings.emergency_fire_webhook_url,
+                        "ambulance": settings.emergency_ambulance_webhook_url,
+                    }, settings.emergency_webhook_secret) if any((
+                        settings.emergency_police_webhook_url,
+                        settings.emergency_fire_webhook_url,
+                        settings.emergency_ambulance_webhook_url,
+                    )) else None,
+                    email=SmtpAlertProvider(
+                        settings.alert_smtp_host, settings.alert_smtp_port, settings.alert_smtp_from,
+                        settings.alert_smtp_username, settings.alert_smtp_password,
+                    ) if settings.alert_smtp_host else None,
+                )
+                external_worker = ExternalAlertDispatcher(session_factory, routing_provider)
+
+            while True:
+                try:
+                    await timeout_worker.run_once()
+                    await sla_monitor.run_once()
+                    if notification_worker is not None:
+                        await notification_worker.run_once()
+                    if external_worker is not None:
+                        await external_worker.run_once()
+                    now = datetime.now(timezone.utc)
+                    if now >= next_location_cleanup:
+                        async with session_factory() as session, session.begin():
+                            await session.execute(delete(MarshalLocationHistory).where(
+                                MarshalLocationHistory.recorded_at < now - timedelta(hours=24)))
+                        next_location_cleanup = now + timedelta(hours=1)
+                except Exception:
+                    logger.exception("Dispatch worker iteration failed")
+
+                await asyncio.sleep(2)
+
+        dispatch_worker_task = asyncio.create_task(run_dispatch_workers())
+
+    yield
+
+    if _frigate_listener is not None:
+        _frigate_listener.stop()
+        logger.info("Frigate MQTT listener stopped")
+
+    if _mqtt_inbox_service is not None:
+        await _mqtt_inbox_service.stop_worker()
+
+    if track_reaper_task is not None:
+        track_reaper_task.cancel()
+        try:
+            await track_reaper_task
+        except asyncio.CancelledError:
+            pass
+
+    # Give queued detections a chance to finish before stopping the worker.
+    if detection_worker_task is not None:
+        event_queue = _mqtt_event_queue
+        if event_queue is not None:
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(event_queue.join),
+                    timeout=10,
+                )
+            except asyncio.TimeoutError:
+                logger.error(
+                    "Timed out draining Frigate events at shutdown",
+                    extra={"queue_depth": event_queue.qsize()},
+                )
+
+        detection_worker_task.cancel()
+        try:
+            await detection_worker_task
+        except asyncio.CancelledError:
+            pass
+
+    if dispatch_worker_task is not None:
+        dispatch_worker_task.cancel()
+        try:
+            await dispatch_worker_task
+        except asyncio.CancelledError:
+            pass
+
+    _mqtt_event_queue = None
+    _mqtt_connected = False
+
+    await dispose_database()
+    logger.info("Application shutdown")
+
+
+def create_app() -> FastAPI:
+    """Create and configure the FastAPI application."""
+
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    app = FastAPI(
+        title=settings.app_name,
+        version="0.1.0",
+        description="Edge-oriented security surveillance backend.",
+        lifespan=lifespan,
+    )
+    app.add_middleware(EvidenceUploadLimitMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.parsed_cors_origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.include_router(sos_router, prefix="/api/v1")
+    app.include_router(health_router)
+    app.include_router(cameras_router, prefix="/api/v1")
+    app.include_router(perimeter_router, prefix="/api/v1")
+    app.include_router(perimeter_dashboard_router, prefix="/api/v1")
+    app.include_router(events_router, prefix="/api/v1")
+    app.include_router(frigate_router, prefix="/api/v1")
+    app.include_router(realtime_router, prefix="/api/v1")
+    app.include_router(tracks_router, prefix="/api/v1")
+    app.include_router(incidents_router, prefix="/api/v1")
+    app.include_router(properties_router, prefix="/api/v1")
+    app.include_router(evidence_router, prefix="/api/v1")
+    app.include_router(reporter_router, prefix="/api/v1")
+    app.include_router(reporter_live_router, prefix="/api/v1")
+    app.include_router(account_recovery_router, prefix="/api/v1")
+    app.include_router(dispatch_router, prefix="/api/v1")
+    app.include_router(marshal_router, prefix="/api/v1")
+    app.include_router(marshal_onboarding_router, prefix="/api/v1")
+    app.include_router(dashboard_router, prefix="/api/v1")
+    app.include_router(operator_cases_router, prefix="/api/v1")
+    register_exception_handlers(app)
+    return app
+
+
+app = create_app()

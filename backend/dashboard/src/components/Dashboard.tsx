@@ -10,6 +10,9 @@ import CameraStatus from './CameraStatus';
 import IncidentWorkspace from './IncidentWorkspace';
 import OperatorWorkspace from './OperatorWorkspace';
 import CameraOnboardingWizard from './CameraOnboardingWizard';
+import MqttInboxPanel from './MqttInboxPanel';
+import IncidentReplay from './IncidentReplay';
+import PerimeterPolicyEditor from './PerimeterPolicyEditor';
 import { dashboardBase, fetchDashboardData, mapTrack } from '../api';
 import type { DashboardData, PropertyAccess } from '../api';
 import type { Camera, PersonTrack, SecurityAlert, SecurityEvent, SystemStatus } from '../types';
@@ -28,7 +31,7 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
   const [streamConnected, setStreamConnected] = useState(false);
   const [overview, setOverview] = useState<DashboardData['overview']>({ total_incidents: 0, active_incidents: 0, critical_incidents: 0 });
   const [revision, setRevision] = useState(0);
-  const [view, setView] = useState<'monitoring' | 'incidents'>('monitoring');
+  const [view, setView] = useState<'monitoring' | 'incidents' | 'mqtt' | 'replay' | 'perimeter'>('monitoring');
   const [selectedIncident, setSelectedIncident] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   
@@ -144,16 +147,25 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
       </aside>
       
       <main className="dashboard-main" id="workspace-content" tabIndex={-1}>
-        <div className="workspace-heading"><div><p className="section-eyebrow">PROPERTY OPERATIONS</p><h2>{view === 'monitoring' ? 'Your security, in focus.' : 'Every incident. One workspace.'}</h2><p> {view === 'monitoring' ? 'Live cameras, security alerts, and response activity.' : 'Review evidence and coordinate the next response.'}</p></div></div>
-        <SecuritySummary status={systemStatus} />
-        <SOSPanel key={property.id} property={property} onChanged={() => setRevision(value => value + 1)} />
+        <div className="workspace-heading"><h2>{view === 'monitoring' ? t('Live monitoring', language) : view === 'mqtt' ? 'MQTT Inbox' : view === 'replay' ? 'Incident Replay' : view === 'perimeter' ? 'Perimeter policy' : 'Incident desk'}</h2></div>
         <nav className="workspace-tabs" aria-label={t('Dashboard views', language)}><button aria-pressed={view === 'monitoring'} onClick={() => setView('monitoring')}>{t('Live monitoring', language)}</button>
           <button aria-pressed={view === 'incidents'} onClick={() => setView('incidents')}>{t('Incidents', language)} ({overview.total_incidents})</button>
+          {property.role === 'owner' && (
+            <button aria-pressed={view === 'mqtt'} onClick={() => setView('mqtt')}>MQTT Inbox</button>
+          )}
+          {property.role !== 'reporter' && (
+            <button aria-pressed={view === 'replay'} onClick={() => setView('replay')}>Incident Replay</button>
+          )}
+          {property.role !== 'reporter' && cameras.length > 0 && (
+            <button aria-pressed={view === 'perimeter'} onClick={() => setView('perimeter')}>Perimeter policy</button>
+          )}
           {property.role !== 'reporter' && (
             <button type="button" onClick={() => { setView('monitoring'); setShowOnboarding((open) => !open); }}>
               {showOnboarding ? t('Hide camera wizard', language) : `+ ${t('Add camera', language)}`}
             </button>
           )}</nav>
+        <SecuritySummary status={systemStatus} />
+        <SOSPanel key={`sos:${property.id}`} property={property} onChanged={() => setRevision(value => value + 1)} />
         {!streamConnected && <p role="status">{t('Live connection interrupted. Reconnecting; data refreshes automatically.', language)}</p>}
         {view === 'monitoring' && showOnboarding && property.role !== 'reporter' && (
           <CameraOnboardingWizard
@@ -170,6 +182,19 @@ const Dashboard: React.FC<{ property: PropertyAccess }> = ({ property }) => {
         {view === 'incidents' && (property.role === 'reporter'
           ? <IncidentWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} property={property} initialId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />
           : <OperatorWorkspace key={`${property.id}:${selectedIncident ?? 'list'}`} propertyId={property.id} initialCameraId={selectedIncident} refreshVersion={revision} onChanged={() => setRevision(value => value + 1)} />)}
+        {view === 'mqtt' && property.role === 'owner' && (
+          <MqttInboxPanel key={`mqtt:${property.id}`} propertyId={property.id} />
+        )}
+        {view === 'replay' && property.role !== 'reporter' && (
+          <IncidentReplay key={`replay:${property.id}`} propertyId={property.id} cameras={cameras} />
+        )}
+        {view === 'perimeter' && property.role !== 'reporter' && primaryCamera && (
+          <><section className="incident-panel"><label htmlFor="perimeter-camera">Camera for perimeter policy</label>
+            <select id="perimeter-camera" value={primaryCamera.id} onChange={event => handleSelectCamera(event.target.value)}>
+              {cameras.map(camera => <option key={camera.id} value={camera.id}>{camera.name}</option>)}
+            </select></section>
+            <PerimeterPolicyEditor key={`${property.id}:${primaryCamera.id}`} propertyId={property.id} camera={primaryCamera} /></>
+        )}
         {view === 'monitoring' && <>
         {loading && <div className="empty-state">{t('Loading dashboard data...', language)}</div>}
         {error && <div className="empty-state" role="alert">Unable to load dashboard data: {error}

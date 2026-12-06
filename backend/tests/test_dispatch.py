@@ -280,6 +280,7 @@ async def test_sos_dispatch_offers_three_nearest_then_advances_and_claims_once(f
                 availability = await session.get(MarshalAvailability, profile_id)
                 availability.latitude, availability.longitude = 18.52, longitudes[profile_id]
                 availability.location_updated_at = now
+                availability.location_accuracy_m = 10
         await session.flush()
         service = DispatchService(session)
         first = await service.dispatch_next_reporter(reporter_incident_id=1, property_id=1,

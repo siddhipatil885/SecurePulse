@@ -1,5 +1,8 @@
 """Proxy Frigate camera media and WebRTC signaling."""
 
+from datetime import datetime
+from typing import Literal
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
@@ -153,17 +156,75 @@ async def get_mqtt_metrics(
     principal: Principal = Depends(require_scope("read")),
 ) -> dict[str, object]:
     """Expose MQTT metrics and inbox backlog to authenticated principals."""
-    _ = principal
     from app.main import _mqtt_inbox_service
     if _mqtt_inbox_service is None:
-        return {"status": "inbox_service_inactive", "metrics": {}}
+        return {"status": "inbox_service_inactive", "metrics": {}, "inbox_counts": {}}
 
-    metrics = _mqtt_inbox_service.metrics.to_dict()
-    inbox_counts = await _mqtt_inbox_service.get_inbox_counts()
+    if principal.property_ids is None:
+        metrics = {"scope": "global", **_mqtt_inbox_service.metrics.to_dict()}
+        inbox_counts = await _mqtt_inbox_service.get_inbox_counts(property_ids=None)
+    else:
+        target_property_ids = list(principal.property_ids)
+        metrics = await _mqtt_inbox_service.get_scoped_metrics(target_property_ids)
+        inbox_counts = await _mqtt_inbox_service.get_inbox_counts(
+            property_ids=target_property_ids
+        )
     return {
         "status": "active",
         "metrics": metrics,
         "inbox_counts": inbox_counts,
+    }
+
+
+@router.get("/inbox", summary="List MQTT inbox and dead-letter events")
+async def list_inbox_events(
+    property_id: int | None = Query(None, description="Optional property ID filter"),
+    status: Literal[
+        "PENDING",
+        "PROCESSING",
+        "RETRY_SCHEDULED",
+        "PROCESSED",
+        "DUPLICATE",
+        "DEAD_LETTER",
+    ] | None = Query(None, description="Optional inbox status filter"),
+    camera_name: str | None = Query(None, max_length=255, description="Optional camera name filter"),
+    received_from: datetime | None = Query(None, description="Optional ISO lower bound for received_at"),
+    received_to: datetime | None = Query(None, description="Optional ISO upper bound for received_at"),
+    page: int = Query(1, ge=1, description="Page number (1-indexed)"),
+    page_size: int = Query(25, ge=1, le=100, description="Items per page (max 100)"),
+    principal: Principal = Depends(require_scope("admin")),
+) -> dict[str, object]:
+    """Admin-only paginated listing of MQTT inbox and dead-letter items with property scoping."""
+    from app.main import _mqtt_inbox_service
+    if _mqtt_inbox_service is None:
+        raise HTTPException(status_code=503, detail="MQTT inbox service is inactive")
+
+    if principal.property_ids is not None:
+        if property_id is not None and property_id not in principal.property_ids:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Not authorized to view inbox events for this property",
+            )
+        target_property_ids = (
+            [property_id] if property_id is not None else list(principal.property_ids)
+        )
+    else:
+        target_property_ids = [property_id] if property_id is not None else None
+
+    items, total = await _mqtt_inbox_service.list_items(
+        property_ids=target_property_ids,
+        status=status,
+        camera_name=camera_name,
+        received_from=received_from,
+        received_to=received_to,
+        page=page,
+        page_size=page_size,
+    )
+    return {
+        "items": [_mqtt_inbox_service.serialize_item(item) for item in items],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
     }
 
 
