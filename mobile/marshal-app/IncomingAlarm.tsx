@@ -22,8 +22,11 @@ export function IncomingAlarm({ offerIds }: { offerIds: number[] }) {
         try { player.loop = true; player.volume = 1; player.play(); setSoundError(false); }
         catch { setSoundError(true); }
       }).catch(() => { if (active) setSoundError(true); });
-      Vibration.vibrate([0, 450, 250, 450, 800], true);
-    } else player.pause();
+      Vibration.vibrate([0, 450, 250, 450], false);
+    } else {
+      player.pause();
+      Vibration.cancel();
+    }
     return () => { active = false; player.pause(); Vibration.cancel(); };
   }, [audible, status.isLoaded, player]);
   if (!offerIds.length) return null;

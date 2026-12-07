@@ -18,8 +18,8 @@ type Zone = {
 };
 
 const example: Zone[] = [{
-  external_id: 'demo-restricted', name: 'Restricted perimeter',
-  polygon: [{ x: .2, y: .2 }, { x: .8, y: .2 }, { x: .8, y: .9 }, { x: .2, y: .9 }],
+  external_id: 'demo-corner-restricted', name: 'Corner Restricted Zone',
+  polygon: [{ x: .6, y: .2 }, { x: .9, y: .2 }, { x: .9, y: .6 }, { x: .6, y: .6 }],
   active: true, sensitivity: 3, high_security: false, minimum_confidence: .5,
   minimum_dwell_seconds: 0, repeated_approach_threshold: 3,
   repeated_approach_window_seconds: 600, restricted_hours: [], timezone: 'Asia/Kolkata',

@@ -66,6 +66,35 @@
   top: 16px;
   right: 16px;
   z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.camera-power-button {
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(17, 24, 39, 0.8);
+  cursor: pointer;
+}
+
+.camera-power-button.off {
+  background: rgba(185, 28, 28, 0.88);
+  border-color: rgba(252, 165, 165, 0.55);
+}
+
+.camera-power-button.on {
+  background: rgba(21, 128, 61, 0.88);
+  border-color: rgba(134, 239, 172, 0.55);
+}
+
+.camera-power-button:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .live-indicator {

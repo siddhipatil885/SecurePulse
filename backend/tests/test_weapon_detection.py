@@ -147,3 +147,28 @@ async def test_person_still_uses_existing_security_engine_when_weapon_feature_en
     result = await processor.process(make_detection(object_type="person"))
     assert result.event.event_type == "INTRUSION"
     engine.evaluate.assert_awaited_once()
+
+
+def test_pistol_and_knife_labels_produce_distinct_event_types():
+    from app.domain.weapon_detection import classify_weapon_label
+
+    pistol = classify_weapon_label(
+        "pistol", 0.87, enabled=True, labels=("pistol",), minimum_confidence=0.5, source_model="yolov7-pistol-knife-onnx"
+    )
+    assert pistol is not None
+    assert pistol.event_type == "PISTOL_DETECTED"
+    assert pistol.metadata["weapon_label"] == "pistol"
+    assert pistol.metadata["source_model"] == "yolov7-pistol-knife-onnx"
+
+    knife = classify_weapon_label("knife", 0.82, enabled=True, labels=("pistol", "knife"), minimum_confidence=0.5)
+    assert knife is not None
+    assert knife.event_type == "KNIFE_DETECTED"
+
+
+def test_onnx_weapon_detector_reports_unavailable_without_fabricating():
+    from app.integrations.weapon_detector import OnnxWeaponDetector
+
+    res = OnnxWeaponDetector("/nonexistent/best.onnx").predict(b"not-an-image")
+    assert res.available is False
+    assert res.predictions == []
+    assert res.reason is not None

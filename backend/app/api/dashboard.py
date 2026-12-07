@@ -3,7 +3,7 @@ import asyncio
 from datetime import datetime
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from typing import Literal
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -407,6 +407,83 @@ async def delete_property_camera(
     return await service.remove_camera(
         camera_id, property_ids=principal.property_ids, remove_from_frigate=remove_from_frigate
     )
+
+
+@router.post("/properties/{property_id}/cameras/{camera_id}/weapon-scan")
+async def scan_camera_frame_for_weapons(
+    property_id: int,
+    camera_id: int,
+    file: UploadFile = File(...),
+    principal: Principal = Depends(property_access),
+    session: AsyncSession = Depends(get_session),
+):
+    """Run the optional ONNX weapon detector on a camera frame without fabricating detections."""
+    _require_camera_admin(principal)
+    camera = await session.get(Camera, camera_id)
+    if camera is None or camera.property_id != property_id:
+        raise ApplicationError("NOT_FOUND", "Camera not found.", 404)
+    settings = get_settings()
+    if not settings.weapon_detection_enabled:
+        return {"available": False, "reason": "WEAPON_DETECTION_ENABLED is false.", "detections": [], "event_ids": []}
+    from datetime import timezone
+    from app.domain.events import DetectionEvent
+    from app.integrations.weapon_detector import OnnxWeaponDetector
+    from app.repositories.cameras import CameraRepository
+    from app.repositories.events import EventRepository
+    from app.services.event_processor import EventProcessor
+
+    image_bytes = await file.read()
+    detector = OnnxWeaponDetector(settings.weapon_model_path)
+    allowed = settings.parsed_weapon_detection_labels
+    min_conf = settings.weapon_detection_min_confidence
+    scan = await run_in_threadpool(
+        detector.predict, image_bytes, allowed_labels=allowed, min_confidence=min_conf
+    )
+    if not scan.available:
+        return {"available": False, "reason": scan.reason, "detections": [], "event_ids": []}
+
+    processor = EventProcessor(
+        session=session,
+        camera_repository=CameraRepository(session),
+        event_repository=EventRepository(session),
+        publisher=get_event_publisher(),
+        person_tracker=get_person_tracker(),
+        weapon_detection_enabled=settings.weapon_detection_enabled,
+        weapon_detection_labels=allowed,
+        weapon_detection_min_confidence=min_conf,
+    )
+    event_ids: list[int] = []
+    detections_out: list[dict] = []
+    now = datetime.now(timezone.utc)
+    for idx, pred in enumerate(scan.predictions):
+        det = DetectionEvent(
+            source="weapon_detector",
+            source_event_id=f"weapon-{camera.id}-{uuid4().hex[:12]}",
+            camera=camera.frigate_camera_name,
+            object_type=pred.label,
+            confidence=pred.confidence,
+            timestamp=now,
+            metadata={
+                "source_system": "weapon_detector",
+                "source_model": pred.source_model,
+                "event_phase": "new",
+                "lifecycle": "new",
+                "bounding_box_normalized": pred.box_normalized,
+                "frame_width": scan.image_width,
+                "frame_height": scan.image_height,
+                "track_id": f"weapon_track_{camera.id}_{idx}_{uuid4().hex[:8]}",
+            },
+        )
+        res = await processor.process(det)
+        event_ids.append(res.event.id)
+        detections_out.append({
+            "class": pred.label,
+            "confidence": pred.confidence,
+            "bounding_box": pred.box_normalized,
+            "source": pred.source_model,
+            "event_id": res.event.id,
+        })
+    return {"available": True, "reason": None, "detections": detections_out, "event_ids": event_ids}
 
 
 @router.post("/properties/{property_id}/incident-replay", response_model=ReplayResult)

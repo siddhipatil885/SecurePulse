@@ -15,6 +15,7 @@ go2rtc:
   streams:
     front_door: "{FRIGATE_RTSP_URL}"
     laptop_camera: "rtsp://mediamtx:8554/webcam"
+    prop3_test_shop: "rtsp://mediamtx:8554/webcam"
 
 detectors:
   cpu1:
@@ -29,16 +30,21 @@ detect:
   width: 1280
   height: 720
   fps: 5
+  stationary:
+    interval: 10
+    threshold: 15
+    max_frames:
+      default: 20
 
 objects:
   track:
     - person
   filters:
     person:
-      min_area: 5000
-      max_area: 100000
-      min_score: 0.45
-      threshold: 0.5
+      min_area: 25000
+      max_area: 800000
+      min_score: 0.60
+      threshold: 0.70
 
 cameras:
   front_door:
@@ -79,6 +85,40 @@ cameras:
     ffmpeg:
       inputs:
         - path: rtsp://127.0.0.1:8554/laptop_camera
+          input_args: preset-rtsp-restream
+          roles:
+            - detect
+            - record
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5
+    objects:
+      track:
+        - person
+    record:
+      enabled: true
+      retain:
+        days: 3
+        mode: motion
+      events:
+        retain:
+          default: 7
+          mode: active_objects
+    snapshots:
+      enabled: true
+      clean_copy: true
+      timestamp: true
+      bounding_box: true
+      crop: false
+      retain:
+        default: 14
+
+  prop3_test_shop:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/prop3_test_shop
           input_args: preset-rtsp-restream
           roles:
             - detect
