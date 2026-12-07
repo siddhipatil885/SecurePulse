@@ -25,11 +25,28 @@ const CameraFeed: React.FC<CameraFeedProps> = ({ propertyId, camera, isPrimary, 
   const setVideoRef = useCallback((element: HTMLVideoElement | null) => {
     setVideoElement(element);
   }, []);
-  const liveTracks = tracks.filter((track, index, all) =>
-    track.cameraId === camera.id
-    && track.state === 'ACTIVE'
-    && all.findIndex((candidate) => candidate.cameraId === camera.id && candidate.trackId === track.trackId) === index,
-  );
+  const liveTracks = tracks
+    .filter((track, index, all) =>
+      track.cameraId === camera.id
+      && track.state === 'ACTIVE'
+      && all.findIndex((candidate) => candidate.cameraId === camera.id && candidate.trackId === track.trackId) === index,
+    )
+    .sort((a, b) => b.confidence - a.confidence)
+    .reduce<PersonTrack[]>((kept, candidate) => {
+      if (kept.length >= 3) return kept;
+      const b = candidate.boundingBox;
+      if (!b) return [...kept, candidate];
+      const overlaps = kept.some((existing) => {
+        const a = existing.boundingBox;
+        if (!a) return false;
+        const ix = Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x));
+        const iy = Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+        const inter = ix * iy;
+        const union = a.width * a.height + b.width * b.height - inter;
+        return union > 0 && inter / union > 0.6;
+      });
+      return overlaps ? kept : [...kept, candidate];
+    }, []);
   const personCount = liveTracks.filter((track) => track.objectType.toLowerCase() === 'person').length;
 
   useEffect(() => {

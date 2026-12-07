@@ -41,10 +41,10 @@ objects:
     - person
   filters:
     person:
-      min_area: 5000
+      min_area: 25000
       max_area: 800000
-      min_score: 0.55
-      threshold: 0.68
+      min_score: 0.60
+      threshold: 0.70
 
 cameras:
   front_door:

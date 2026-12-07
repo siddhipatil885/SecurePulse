@@ -128,19 +128,21 @@ class PersonTracker:
         now = now or datetime.now(timezone.utc)
         expired: list[TrackedPerson] = []
         for key, track in tuple(self._tracks.items()):
-            if track.state == "TEMPORARILY_LOST" and now - track.last_seen >= self.lost_track_timeout:
+            if track.state in {"ACTIVE", "TEMPORARILY_LOST"} and now - track.last_seen >= self.lost_track_timeout:
                 track.state = "EXPIRED"
                 expired.append(track)
                 del self._tracks[key]
                 self._log("TRACK_EXPIRED", track)
         return expired
 
-    def tracks_for_camera(self, camera_id: str, *, include_lost: bool = True) -> list[dict[str, Any]]:
+    def tracks_for_camera(self, camera_id: str, *, include_lost: bool = True, max_tracks: int = 3) -> list[dict[str, Any]]:
         tracks = [
             track.as_dict()
             for track in self._tracks.values()
             if track.camera_id == camera_id and (include_lost or track.state == "ACTIVE")
         ]
+        if max_tracks > 0 and len(tracks) > max_tracks:
+            tracks = sorted(tracks, key=lambda track: (-float(track.get("confidence") or 0.0), str(track["track_id"])))[:max_tracks]
         return sorted(tracks, key=lambda track: (str(track["first_seen"]), str(track["track_id"])))
 
     def snapshot(self, *, include_lost: bool = False) -> dict[str, list[dict[str, Any]]]:
